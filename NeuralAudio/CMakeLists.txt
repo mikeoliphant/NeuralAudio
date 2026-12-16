@@ -145,6 +145,10 @@ set(SOURCES
 	Activation.h
 	ChannelBuffer.h
 	MatMul.h
+	Conv1D.h
+	Conv1DDynamic.h
+	Dense.h
+	DenseDynamic.h
 	WaveNet.h
 	WaveNetDynamic.h
 	LSTM.h
