@@ -192,7 +192,9 @@ target_include_directories(NeuralAudio SYSTEM PRIVATE ../deps/NeuralAmpModelerCo
 target_include_directories(NeuralAudio SYSTEM PRIVATE ../deps/RTNeural)
 target_include_directories(NeuralAudio SYSTEM PRIVATE ../deps/math_approx)
 target_include_directories(NeuralAudio SYSTEM PRIVATE ../deps/RTNeural/modules/Eigen)
-target_include_directories(NeuralAudio PUBLIC ../deps/RTNeural/modules/json)
+
+# Not SYSTEM, since that would make the compiler prefer the older copy of json that RTNeural adds to the include path
+target_include_directories(NeuralAudio PUBLIC ../deps/json)
 
 set_property(TARGET NeuralAudio PROPERTY POSITION_INDEPENDENT_CODE ON)
 
@@ -201,6 +203,9 @@ set(CMAKE_WARN_DEPRECATED OFF CACHE BOOL "" FORCE)
 if(BUILD_RTNEURAL)
 	add_subdirectory(../deps/RTNeural RTNeural)
 	target_link_libraries(NeuralAudio LINK_PUBLIC RTNeural)
+
+	# RTNeural includes its own copy of json by relative path. Including ours first makes it use that instead.
+	target_precompile_headers(RTNeural PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../deps/json/json.hpp)
 endif()
 add_subdirectory(../deps/math_approx math_approx)
 target_link_libraries(NeuralAudio LINK_PUBLIC math_approx)
