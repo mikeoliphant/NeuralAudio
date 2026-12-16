@@ -3,404 +3,20 @@
 // Based on WaveNet model structure from https://github.com/sdatkinson/NeuralAmpModelerCore
 // with some template ideas from https://github.com/jatinchowdhury18/RTNeural-NAM
 
-#include <array>
-#include <Eigen/Dense>
-#include <Eigen/Core>
+#include <cstring>
+#include <sstream>
+#include <stdexcept>
+#include <tuple>
+#include <utility>
+#include <vector>
 #include "TemplateHelper.h"
 #include "Activation.h"
 #include "ChannelBuffer.h"
-#include "MatMul.h"
-
-#ifndef WAVENET_MAX_NUM_FRAMES
-#define WAVENET_MAX_NUM_FRAMES 64
-#endif
-
-#ifndef LAYER_ARRAY_BUFFER_PADDING
-#define LAYER_ARRAY_BUFFER_PADDING 24
-#endif
-
-enum EActivationType
-{
-	Tanh,
-	LeakyReLU
-};
+#include "Conv1D.h"
+#include "Dense.h"
 
 namespace NeuralAudio
 {
-	template <typename T, int Channels, int ReceptiveFieldSize>
-	class ChannelHistoryBuffer
-	{
-	public:
-		static constexpr auto BufferSize = (ReceptiveFieldSize == 0) ? WAVENET_MAX_NUM_FRAMES : ReceptiveFieldSize + ((LAYER_ARRAY_BUFFER_PADDING + 1) * WAVENET_MAX_NUM_FRAMES);
-
-		ChannelBuffer<T, Channels, BufferSize> buffer;
-		size_t bufferStart;
-
-		void AllocBuffer(int allocNum)
-		{
-			buffer.SetZero();
-
-			//if (offset > (size - (ReceptiveFieldSize + WAVENET_MAX_NUM_FRAMES)))
-			//{
-			//	bufferStart = ReceptiveFieldSize;
-			//}
-			//else
-			//{
-			//	bufferStart = size - offset;
-			//}
-
-#if (LAYER_ARRAY_BUFFER_PADDING == 0)
-			bufferStart = ReceptiveFieldSize;
-#else
-			if constexpr (ReceptiveFieldSize == 0)
-				bufferStart = 0;
-			else
-				bufferStart = BufferSize - (WAVENET_MAX_NUM_FRAMES * ((allocNum % LAYER_ARRAY_BUFFER_PADDING) + 1));	// Do the modulo to handle cases where LAYER_ARRAY_BUFFER_PADDING is not big enough to handle offset
-#endif
-		}
-
-		void AdvanceFrames(const size_t numFrames)
-		{
-			if constexpr (ReceptiveFieldSize > 0)
-			{
-				bufferStart += numFrames;
-
-				if ((bufferStart + WAVENET_MAX_NUM_FRAMES) > (size_t)buffer.GetNumCols())
-					RewindBuffer();
-			}
-		}
-
-		void RewindBuffer()
-		{
-			buffer.Slice(0, ReceptiveFieldSize).CopyData(buffer.Slice(bufferStart - ReceptiveFieldSize, ReceptiveFieldSize));
-
-			bufferStart = ReceptiveFieldSize;
-		}
-
-		void CopyBuffer()
-		{
-			auto slice = buffer.Slice(bufferStart, 1);
-
-			for (size_t offset = 1; offset < ReceptiveFieldSize + 1; offset++)
-			{
-				buffer.Slice(bufferStart - offset, 1).CopyData(slice);
-			}
-		}
-	};
-
-	struct Empty {};
-
-	template <typename T, int InChannels, int OutChannels, int KernelSize, bool DoBias, int Dilation>
-	class Conv1DT
-	{
-	public:
-		static constexpr auto ReceptiveFieldSize = (KernelSize - 1) * Dilation;
-		ChannelHistoryBuffer<T, InChannels, ReceptiveFieldSize> channelBuffer;
-
-		size_t GetNumWeights()
-		{
-			return OutChannels * InChannels * KernelSize + (DoBias ? OutChannels : 0);
-		}
-
-		void SetWeights(std::vector<float>::iterator& inWeights)
-		{
-			for (size_t i = 0; i < OutChannels; i++)
-				for (size_t j = 0; j < InChannels; j++)
-					for (size_t k = 0; k < KernelSize; k++)
-						weights[k](i, j) = *(inWeights++);
-
-			if constexpr (DoBias)
-			{
-				for (size_t i = 0; i < OutChannels; i++)
-					bias(i) = *(inWeights++);
-			}
-		}
-
-		std::array<ChannelBuffer<T, OutChannels, InChannels>, KernelSize>& GetWeights()
-		{
-			return weights;
-		}
-
-		// Avoid allocation for unused bias
-		using BiasType = typename std::conditional<DoBias,
-			Eigen::Vector<T, OutChannels>,
-			Empty>::type;
-
-		BiasType& GetBias()
-		{
-			return bias;
-		}
-
-		Conv1DT()
-		{
-			for (int k = 0; k < KernelSize; k++)
-				weightPtrs[k] = weights[k].GetData();
-		}
-
-		auto GetInputBuffer(size_t numFrames)
-		{
-			return channelBuffer.buffer.Slice(channelBuffer.bufferStart, numFrames);
-		}
-
-		inline void Process(const ChannelRowSpan<T, OutChannels>& output)
-		{
-			const size_t numFrames = output.GetNumCols();
-			T* __restrict outputPtr = output.GetData();
-
-#if MULTIFRAME_8X8_CONVOLUTION != 0
-			if constexpr ((((InChannels == 8) && (OutChannels == 8)) || ((InChannels == 16) && (OutChannels == 16)) || ((InChannels == 4) && (OutChannels == 4)) || ((InChannels == 2) && (OutChannels == 2))) && DoBias)
-			{
-				// Based on @jfsantos NAM Core implementation - https://github.com/sdatkinson/NeuralAmpModelerCore/pull/277
-
-				constexpr size_t tileSize = (InChannels == 16) ? (MULTIFRAME_8X8_CONVOLUTION / 2) : MULTIFRAME_8X8_CONVOLUTION;
-				const size_t nFTile = (numFrames / tileSize) * tileSize;
-
-				for (size_t f = 0; f < nFTile; f += tileSize)
-				{
-					alignas(CHANNEL_BUFFER_ALIGN) T a[tileSize][InChannels]{};
-
-					for (size_t k = 0; k < KernelSize; k++)
-					{
-						const T* __restrict W = weightPtrs[k];
-						const auto offset = Dilation * (k + 1 - KernelSize);
-						const T* __restrict hb = channelBuffer.buffer.GetDataConst(channelBuffer.bufferStart + offset + f);
-
-						for (size_t cp = 0; cp < InChannels; cp++)
-						{
-							const T* __restrict Wcol = W + cp * InChannels;
-
-							if constexpr (tileSize == 2)
-							{
-								const T h0 = hb[cp], h1 = hb[InChannels + cp];
-
-								for (size_t o = 0; o < InChannels; o++)
-								{
-									const T wo = Wcol[o];
-									a[0][o] += wo * h0;
-									a[1][o] += wo * h1;
-								}
-							}
-							else if constexpr (tileSize == 4)
-							{
-								const T h0 = hb[cp], h1 = hb[InChannels + cp], h2 = hb[2 * InChannels + cp], h3 = hb[3 * InChannels + cp];
-
-								for (size_t o = 0; o < InChannels; o++)
-								{
-									const T wo = Wcol[o];
-									a[0][o] += wo * h0;
-									a[1][o] += wo * h1;
-									a[2][o] += wo * h2;
-									a[3][o] += wo * h3;
-								}
-							}
-							else // tileSize == 8
-							{
-								const T h0 = hb[cp], h1 = hb[InChannels + cp], h2 = hb[2 * InChannels + cp], h3 = hb[3 * InChannels + cp];
-								const T h4 = hb[4 * InChannels + cp], h5 = hb[5 * InChannels + cp], h6 = hb[6 * InChannels + cp], h7 = hb[7 * InChannels + cp];
-
-								for (size_t o = 0; o < InChannels; o++)
-								{
-									const T wo = Wcol[o];
-									a[0][o] += wo * h0;
-									a[1][o] += wo * h1;
-									a[2][o] += wo * h2;
-									a[3][o] += wo * h3;
-									a[4][o] += wo * h4;
-									a[5][o] += wo * h5;
-									a[6][o] += wo * h6;
-									a[7][o] += wo * h7;
-								}
-							}
-						}
-					}
-
-					for (size_t ti = 0; ti < tileSize; ti++)
-						std::memcpy(outputPtr + static_cast<size_t>(f + ti) * InChannels, a[ti], InChannels * sizeof(T));
-				}
-
-				// Scalar tail for any frames past the tile-aligned boundary.
-				for (size_t f = nFTile; f < numFrames; f++)
-				{
-					T* zf = outputPtr + static_cast<size_t>(f) * InChannels;
-
-					for (size_t o = 0; o < InChannels; o++)
-						zf[o] = TCONST(0.0);
-
-					for (size_t k = 0; k < KernelSize; k++)
-					{
-						const T* W = weightPtrs[k];
-						const auto offset = Dilation * (k + 1 - KernelSize);
-						const T* h = channelBuffer.buffer.GetDataConst(channelBuffer.bufferStart + offset + f);
-
-						for (int cp = 0; cp < InChannels; cp++)
-						{
-							const T hv = h[cp];
-							const T* Wcol = W + cp * InChannels;
-
-							for (size_t o = 0; o < InChannels; o++)
-								zf[o] += Wcol[o] * hv;
-						}
-					}
-				}
-			}
-			else
-#endif
-			{
-				const T* biasPtr = nullptr;
-				
-				if constexpr (DoBias)
-				{
-					biasPtr = bias.data();
-				}
-
-				for (size_t k = 0; k < KernelSize; k++)
-				{
-					const T* weightPtr = this->weights[k].GetDataConst();
-
-					const auto offset = Dilation * ((int)k + 1 - KernelSize);
-
-					if constexpr (DoBias && MatMul<T, InChannels, OutChannels>::HasKernel())
-					{
-						const T* inputPtr = channelBuffer.buffer.GetDataConst(channelBuffer.bufferStart + offset);
-
-						if (k == 0)	// Maybe move this out of loop?
-						{
-							if constexpr (DoBias)
-							{
-								MatMul<T, InChannels, OutChannels>::MultiplyInitColwise(inputPtr, outputPtr, weightPtr, biasPtr, numFrames);
-							}
-							else
-							{
-								MatMul<T, InChannels, OutChannels>::MultiplyInitZero(inputPtr, outputPtr, weightPtr, numFrames);
-							}
-						}
-						else
-						{
-							MatMul<T, InChannels, OutChannels>::MultiplyAccumlulate(inputPtr, outputPtr, weightPtr, numFrames);
-						}
-					}
-					else
-					{
-						const auto inBlock = channelBuffer.buffer.Slice(channelBuffer.bufferStart + offset, numFrames);
-
-						if (k == 0)
-							output.GetEigenMap().noalias() = weights[k].GetEigenMapConst() * inBlock.GetEigenMapConst();
-						else
-							output.GetEigenMap().noalias() += weights[k].GetEigenMapConst() * inBlock.GetEigenMapConst();
-					}
-				}
-			}
-
-			if constexpr (DoBias && !MatMul<T, InChannels, OutChannels>::HasKernel())
-				output.GetEigenMap().colwise() += bias;
-		}
-
-	private:
-		alignas(CHANNEL_BUFFER_ALIGN) std::array<ChannelBuffer<T, OutChannels, InChannels>, KernelSize> weights;	// consider making this a contiguous block of data instead of block of ChannelBuffers
-		std::array<T *, KernelSize> weightPtrs;
-
-		BiasType bias;
-	};
-
-	template <typename T, int InChannels, int OutChannels, bool DoBias>
-	class DenseLayerT
-	{
-	public:
-		size_t GetNumWeights()
-		{
-			return OutChannels * InChannels + (DoBias ? OutChannels : 0);
-		}
-
-		void SetWeights(std::vector<float>::iterator& inWeights)
-		{
-			for (size_t i = 0; i < OutChannels; i++)
-				for (size_t j = 0; j < InChannels; j++)
-					weights(i, j) = *(inWeights++);
-
-			if constexpr (DoBias)
-			{
-				for (size_t i = 0; i < OutChannels; i++)
-					bias(i) = *(inWeights++);
-			}
-		}
-
-		ChannelBuffer<T, OutChannels, InChannels>& GetWeights()
-		{
-			return weights;
-		}
-
-		// Avoid allocation for unused bias
-		using BiasType = typename std::conditional<DoBias,
-			Eigen::Vector<T, OutChannels>,
-			Empty>::type;
-
-		BiasType& GetBias()
-		{
-			return bias;
-		}
-
-		void Process(const ChannelRowSpan<T, InChannels>& input, const ChannelRowSpan<T, OutChannels>& output) const
-		{
-			size_t numFrames = output.GetNumCols();
-
-			if constexpr (MatMul<T, InChannels, OutChannels>::HasKernel())
-			{
-				if constexpr (DoBias)
-				{
-					MatMul<T, InChannels, OutChannels>::MultiplyInitColwise(input.GetDataConst(), output.GetData(), weights.GetDataConst(), bias.data(), numFrames);
-				}
-				else
-				{
-					MatMul<T, InChannels, OutChannels>::MultiplyInitZero(input.GetDataConst(), output.GetData(), weights.GetDataConst(), numFrames);
-				}
-			}
-			else
-			{
-				if constexpr (DoBias)
-				{
-					// The product straight into the output, then the bias: a sum
-					// around the product would evaluate it into a temporary (an
-					// allocation on the audio thread).
-					auto out = output.GetEigenMap();
-					out.noalias() = weights.GetEigenMapConst() * input.GetEigenMapConst();
-					out.colwise() += bias;
-				}
-				else
-				{
-					output.GetEigenMap().noalias() = weights.GetEigenMapConst() * input.GetEigenMapConst();
-				}
-			}
-		}
-
-		void ProcessAcc(const ChannelRowSpan<T, InChannels>& input, const ChannelRowSpan<T, OutChannels>& output) const
-		{
-			size_t numFrames = output.GetNumCols();
-
-			if constexpr (!DoBias && MatMul<T, InChannels, OutChannels>::HasKernel())
-			{
-				MatMul<T, InChannels, OutChannels>::MultiplyAccumlulate(input.GetDataConst(), output.GetData(), weights.GetDataConst(), numFrames);
-			}
-			else
-			{
-				if constexpr (DoBias)
-				{
-					auto out = output.GetEigenMap();
-					out.noalias() += weights.GetEigenMapConst() * input.GetEigenMapConst();
-					out.colwise() += bias;
-				}
-				else
-				{
-					output.GetEigenMap().noalias() += weights.GetEigenMapConst() * input.GetEigenMapConst();
-				}
-			}
-		}
-
-	private:
-		ChannelBuffer<T, OutChannels, InChannels> weights;
-		
-		BiasType bias;
-	};
-
 	template <typename T, int ConditionSize, int Channels, int KernelSize, int Dilation, EActivationType Activation>
 	class WaveNetLayerT
 	{
@@ -487,18 +103,14 @@ namespace NeuralAudio
 				WAVENET_MATH<T>::template LeakyReLU<Channels>(block);
 			}
 
-			headInput.GetEigenMap().noalias() += block.GetEigenMapConst();
-
-			//headInput.AddData(block);
+			headInput.AddData(block);
 
 			if constexpr (NeedOutput)
 			{
 				oneByOne.Process(block, output);
 
-				output.GetEigenMap().noalias() += conv1D.GetInputBuffer(numFrames).GetEigenMapConst();
+				output.AddData(conv1D.GetInputBuffer(numFrames));
 			}
-
-			//output.AddData(conv1D.GetInputBuffer(numFrames));
 		}
 	};
 
@@ -651,9 +263,7 @@ namespace NeuralAudio
 
 			//headRechannel.channelBuffer.buffer.middleCols(headRechannel.channelBuffer.bufferStart, numFrames).noalias() = headInputs.leftCols(numFrames);	// Should be able to avoid this copy
 
-			//headRechannel.GetInputBuffer(numFrames).CopyData(headInputs);
-
-			headRechannel.GetInputBuffer(numFrames).GetEigenMap().noalias() = headInputs.GetEigenMapConst();
+			headRechannel.GetInputBuffer(numFrames).CopyData(headInputs);
 			headRechannel.Process(headOutputs.Slice(numFrames));
 			headRechannel.channelBuffer.AdvanceFrames(numFrames);
 		}
@@ -767,7 +377,7 @@ namespace NeuralAudio
 				{
 					if constexpr (layerIndex == 0)
 					{
-						std::get<layerIndex>(layerArrays).Process(conditionSpan, conditionSpan, headArraySpan);
+						std::get<layerIndex>(layerArrays).template Process<(LastLayerArray > 0)>(conditionSpan, conditionSpan, headArraySpan);
 					}
 					else if constexpr (layerIndex == LastLayerArray)
 					{

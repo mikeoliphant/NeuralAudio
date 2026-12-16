@@ -197,25 +197,31 @@ namespace NeuralAudio
 
 		bool CreateModelFromNAMJson(const nlohmann::json& modelJson) override
 		{
-			auto& config = modelJson.at("config");
-
-			std::vector<WaveNetLayerArray> layerArrays;
-
-			for (size_t i = 0; i < config.at("layers").size(); i++)
+			if (model != nullptr)
 			{
-				auto& layerConfig = config.at("layers").at(i);
-
-				layerArrays.push_back(WaveNetLayerArray(layerConfig.at("input_size"), layerConfig.at("condition_size"), layerConfig.at("head_size"),
-					layerConfig.at("channels"), layerConfig.at("kernel_size"), layerConfig.at("head_bias"), layerConfig.at("dilations")));
+				delete model;
+				model = nullptr;
 			}
 
-			model = new WaveNetModel(layerArrays);
+			std::vector<WaveNetLayerArrayConfig> layerArrayConfigs;
+
+			for (auto& layerJson : modelJson.at("config").at("layers"))
+			{
+				layerArrayConfigs.push_back(ReadLayerArrayConfig(layerJson));
+			}
+
+			model = new WaveNetModel(layerArrayConfigs);
 
 			model->SetWeights(modelJson.at("weights"));
 
 			SetMaxAudioBufferSize(loader->GetDefaultMaxAudioBufferSize());
 
 			return true;
+		}
+
+		int GetReceptiveFieldSize() override
+		{
+			return (int)model->GetReceptiveFieldSize();
 		}
 
 		void SetMaxAudioBufferSize(const int maxSize) override
@@ -244,6 +250,72 @@ namespace NeuralAudio
 		}
 
 	private:
+		static EActivationType ReadActivation(const nlohmann::json& activationJson)
+		{
+			const std::string type = activationJson.is_object() ? activationJson.at("type") : activationJson;
+
+			if ((type == "Tanh") || (type == "Fasttanh"))
+				return EActivationType::Tanh;
+
+			if (type == "LeakyReLU")
+				return EActivationType::LeakyReLU;
+
+			throw std::runtime_error("Unsupported WaveNet activation: " + type);
+		}
+
+		// Reads both the A1 format (a single kernel size and activation, "head_size" and "head_bias"),
+		// and the A2 format (per-layer kernel sizes and activations, and a "head" object)
+		static WaveNetLayerArrayConfig ReadLayerArrayConfig(const nlohmann::json& layerJson)
+		{
+			WaveNetLayerArrayConfig config;
+
+			config.InputSize = layerJson.at("input_size");
+			config.ConditionSize = layerJson.at("condition_size");
+			config.Channels = layerJson.at("channels");
+			config.Dilations = layerJson.at("dilations").get<std::vector<size_t>>();
+
+			const size_t numLayers = config.Dilations.size();
+
+			if (layerJson.contains("kernel_sizes"))
+				config.KernelSizes = layerJson.at("kernel_sizes").get<std::vector<size_t>>();
+			else
+				config.KernelSizes.assign(numLayers, layerJson.at("kernel_size").get<size_t>());
+
+			const auto& activationJson = layerJson.at("activation");
+
+			if (activationJson.is_array())
+			{
+				for (auto& layerActivation : activationJson)
+				{
+					config.Activations.push_back(ReadActivation(layerActivation));
+				}
+			}
+			else
+			{
+				config.Activations.assign(numLayers, ReadActivation(activationJson));
+			}
+
+			if ((numLayers == 0) || (config.KernelSizes.size() != numLayers) || (config.Activations.size() != numLayers))
+				throw std::runtime_error("WaveNet kernel sizes and activations must match the number of dilations");
+
+			if (layerJson.contains("head") && !layerJson.at("head").is_null())
+			{
+				const auto& headJson = layerJson.at("head");
+
+				config.HeadSize = headJson.at("out_channels");
+				config.HeadKernelSize = headJson.at("kernel_size");
+				config.HeadDilation = headJson.value("head_dilation", 1);
+				config.HasHeadBias = headJson.at("bias");
+			}
+			else
+			{
+				config.HeadSize = layerJson.at("head_size");
+				config.HasHeadBias = layerJson.at("head_bias");
+			}
+
+			return config;
+		}
+
 		WaveNetModel* model = nullptr;
 	};
 

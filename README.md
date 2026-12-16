@@ -19,9 +19,9 @@ For WaveNet, the internal implementation supports optimized static implementatio
 
 For LSTM, the internal implementation supports optimized static models architectures for 1x8, 1x12, 1x16, 1x24, 2x8, 2x12, and 2x16 models.
 
-All A1 NAM files with WaveNet and LSTM architectures not supported statically will fall back on a less performant dynamic implementation.
+NAM files with WaveNet and LSTM architectures not supported statically will fall back on a dynamic implementation.
 
-All non-standard A2 models currently use the NAM Core implementation (and consequently require building with NAM Core enabled).
+For A2, the dynamic WaveNet supports any number of layer arrays, channels, kernel sizes, dilations and head sizes, with Tanh or LeakyReLU (0.01 slope) activations. A2 models that use other features (such as gating, FiLM, bottlenecks or other activations) use the NAM Core implementation, and consequently require building with NAM Core enabled.
 
 All keras models not supported internally will fall back to the RTNeural implementation.
 
@@ -223,9 +223,8 @@ Optimization for this library is highly dependent on the details of the compiler
 The CMake setup for the library *does not* specify any optimization compiler flags - you are responsible for doing that yourself. Specifically, that means doing the highest possible compiler optimization (ie: "-O3")
 and making sure that the compiler is targeting your CPU properly (ie: "-march=native" for GCC/Clang, "/arch:AVX2" for MSVC).
 
-One more specific note - the ```MULTIFRAME_8X8_CONVOLUTION``` option described in the next section enables very impactful performance increases when set to "4" or "8" ("0" is the default) on appropriate hardware and compilers.
-It also significantly *slows* performance if the optimizations are not properly supported. In general, assuming you have a very recent compiler you should be able to set it to "4" for systems with 128bit intrinsics (ie: Raspberry Pi 4) and "8" for systems with 256bit intrinsics (ie: Raspberry Pi 5, most x64 PCs). The best way to know what works in your scenario is to test it. The CMake config for this library does its best to default to the correct setting
-based on architecture and compiler.
+One more specific note - WaveNet convolutions are calculated for several frames at once, and the ```MULTIFRAME_8X8_CONVOLUTION``` option described in the next section sets how many. In general, "4" is best for systems with 128bit intrinsics (ie: Raspberry Pi 4)
+and "8" for systems with 256bit intrinsics (ie: most x64 PCs) and the Raspberry Pi 5. The CMake config for this library does its best to default to the correct setting based on architecture and compiler, but the best way to know what works in your scenario is to test it.
 
 The "ModelTest" application binaries provided in the [Releases section](https://github.com/mikeoliphant/NeuralAudio/releases) have been optimized for various specific platforms and can be used as a basis for comparison.
 
@@ -237,7 +236,7 @@ The "ModelTest" application binaries provided in the [Releases section](https://
 
 ```-DBUILD_STATIC_INTERNAL_NAMA2=ON|OFF```: Build internal static A2 implementation.
 
-```-DMULTIFRAME_8X8_CONVOLUTION=0|4|8```: Use optimized multiframe 8x8 convolution. Much faster on very modern compilers. Much slower on older compilers. Defaults to "0" (disabled).
+```-DMULTIFRAME_8X8_CONVOLUTION=0|4|8```: Number of frames to calculate at once in WaveNet convolutions (16 channel layers use half as many). "0" is automatic: "8" if compiling for AVX, otherwise "4". The default depends on architecture and compiler.
 
 ```-DDEFAULT_QUALITY_SCALE="X.X"```: Default model quality scale factor (0.0 to 1.0). Be sure to use quotes around value. Defaults to "1.0".
 
