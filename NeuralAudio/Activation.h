@@ -7,6 +7,12 @@
 
 #define TCONST(num) static_cast<T>(num)
 
+enum EActivationType
+{
+	Tanh,
+	LeakyReLU
+};
+
 namespace NeuralAudio
 {
 #ifndef LSTM_MATH
@@ -140,6 +146,11 @@ namespace NeuralAudio
 			auto map = channelBuffer.GetEigenMap();
 
 			map = (map.array() < TCONST(0.0)).select(map.array() * TCONST(0.01), map.array());
+		}
+
+		static inline T LeakyReLU(T x)
+		{
+			return x > TCONST(0.0) ? x : TCONST(0.01) * x;
 		}
 
 		static inline T Sigmoid(T x)

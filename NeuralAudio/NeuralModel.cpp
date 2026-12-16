@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <list>
 #include <fstream>
 #include "NeuralModel.h"
@@ -175,148 +176,199 @@ namespace NeuralAudio
 		return std::fabs(a - b) <= epsilon;
 	}
 
-	bool IsActive(const nlohmann::json& json, const char* name)
-	{
-		if (!json.contains(name))
-			return true;
-
-		return json.at(name).value("active", false);
-	}
-
 	bool HasNonNull(const nlohmann::json& json, const char* name)
 	{
 		return json.contains(name) && !json.at(name).is_null();
 	}
 
-	bool NAMIsA2Standard(const nlohmann::json& modelJson)
+	// For optional parts of a layer, such as FiLMs, that can be left out, "false", or have an "active" flag
+	bool IsActive(const nlohmann::json& json, const char* name, bool activeDefault)
 	{
-		if (!modelJson.contains("architecture"))
+		if (!HasNonNull(json, name))
 			return false;
 
-		if (modelJson.at("architecture") != "WaveNet")
+		const auto& value = json.at(name);
+
+		return value.is_boolean() ? value.get<bool>() : value.value("active", activeDefault);
+	}
+
+	// "activations" is a single activation, or a list with one for each layer
+	bool AllActivations(const nlohmann::json& activations, bool (*isSupported)(const nlohmann::json&))
+	{
+		if (!activations.is_array())
+			return isSupported(activations);
+
+		return std::all_of(activations.begin(), activations.end(), isSupported);
+	}
+
+	bool IsInternalLeakyReLU(const nlohmann::json& activation)
+	{
+		if (activation.is_string())
+			return activation == "LeakyReLU";
+
+		return activation.is_object() && (activation.value("type", "") == "LeakyReLU") && ApproxEqual(activation.value("negative_slope", 0.01f), 0.01f);
+	}
+
+	bool IsInternalActivation(const nlohmann::json& activation)
+	{
+		if (IsInternalLeakyReLU(activation))
+			return true;
+
+		const std::string type = activation.is_object() ? activation.value("type", "") : (activation.is_string() ? activation.get<std::string>() : "");
+
+		return (type == "Tanh") || (type == "Fasttanh");
+	}
+
+	bool IsGated(const nlohmann::json& layerConfig)
+	{
+		if (HasNonNull(layerConfig, "gating_mode"))
+		{
+			const auto& gatingMode = layerConfig.at("gating_mode");
+
+			if (!gatingMode.is_array())
+				return gatingMode != "none";
+
+			return std::any_of(gatingMode.begin(), gatingMode.end(), [](const auto& gating) { return !gating.is_null() && (gating != "none"); });
+		}
+
+		return layerConfig.value("gated", false);
+	}
+
+	// Check if a model only uses the A2 features that the internal WaveNet supports: any number of layer arrays, channels,
+	// kernel sizes, dilations and head sizes, with Tanh or LeakyReLU activations. Other features need NAM Core.
+	bool NAMIsInternalA2(const nlohmann::json& modelJson)
+	{
+		if (!modelJson.contains("architecture") || (modelJson.at("architecture") != "WaveNet"))
 			return false;
 
 		if (!modelJson.contains("config"))
 			return false;
 
-		auto& config = modelJson.at("config");
+		const auto& config = modelJson.at("config");
 
-		if (HasNonNull(config, "head"))
-			return false;
-
-		if (config.contains("condition_dsp"))
+		if (HasNonNull(config, "head") || HasNonNull(config, "condition_dsp"))
 			return false;
 
 		if (config.value("in_channels", 1) != 1)
 			return false;
 
-		if (!config.contains("layers"))
+		if (!config.contains("layers") || config.at("layers").empty())
 			return false;
 
-		if (config.at("layers").size() != 1)
+		// Each layer array's input is the output of the previous one, and its head input is the previous one's head output
+		int inputSize = 1;
+		int headInputSize = 0;
+
+		for (const auto& layerConfig : config.at("layers"))
+		{
+			const int channels = layerConfig.value("channels", 0);
+
+			if (channels < 1)
+				return false;
+
+			if ((layerConfig.value("input_size", 0) != inputSize) || (layerConfig.value("condition_size", 0) != 1))
+				return false;
+
+			if ((headInputSize != 0) && (channels != headInputSize))
+				return false;
+
+			if (layerConfig.value("bottleneck", channels) != channels)
+				return false;
+
+			if (!layerConfig.contains("dilations") || layerConfig.at("dilations").empty())
+				return false;
+
+			const size_t numLayers = layerConfig.at("dilations").size();
+
+			if (layerConfig.contains("kernel_sizes") == layerConfig.contains("kernel_size"))
+				return false;
+
+			if (layerConfig.contains("kernel_sizes") && (layerConfig.at("kernel_sizes").size() != numLayers))
+				return false;
+
+			if (!layerConfig.contains("activation"))
+				return false;
+
+			const auto& activation = layerConfig.at("activation");
+
+			if (activation.is_array() && (activation.size() != numLayers))
+				return false;
+
+			if (!AllActivations(activation, IsInternalActivation))
+				return false;
+
+			if (IsGated(layerConfig))
+				return false;
+
+			if (HasNonNull(layerConfig, "layer1x1"))
+			{
+				if (!IsActive(layerConfig, "layer1x1", true) || (layerConfig.at("layer1x1").value("groups", 1) != 1))
+					return false;
+			}
+
+			if (IsActive(layerConfig, "head1x1", false))
+				return false;
+
+			for (auto& key : { "conv_pre_film", "conv_post_film", "input_mixin_pre_film", "input_mixin_post_film",
+								"activation_pre_film", "activation_post_film", "layer1x1_post_film", "head1x1_post_film" })
+			{
+				if (IsActive(layerConfig, key, true))
+					return false;
+			}
+
+			if ((layerConfig.value("groups_input", 1) != 1) || (layerConfig.value("groups_input_mixin", 1) != 1))
+				return false;
+
+			if (HasNonNull(layerConfig, "slimmable"))
+				return false;
+
+			inputSize = channels;
+
+			if (HasNonNull(layerConfig, "head"))
+				headInputSize = layerConfig.at("head").value("out_channels", 0);
+			else
+				headInputSize = layerConfig.value("head_size", 0);
+
+			if (headInputSize < 1)
+				return false;
+		}
+
+		return headInputSize == 1;	// The last head output is the model output
+	}
+
+	// Check if a model matches one of the static A2 models
+	bool NAMIsA2Standard(const nlohmann::json& modelJson)
+	{
+		if (!NAMIsInternalA2(modelJson))
 			return false;
 
-		const auto& layerConfig = config.at("layers").at(0);
+		const auto& layers = modelJson.at("config").at("layers");
 
-		if (layerConfig.value("input_size", 0) != 1)
+		if (layers.size() != 1)
 			return false;
 
-		if (layerConfig.value("condition_size", 0) != 1)
-			return false;
+		const auto& layerConfig = layers.at(0);
 
-		const int channels = layerConfig.value("channels", 0);
+		const int channels = layerConfig.at("channels");
 
 		if ((channels != 3) && (channels != 8))
 			return false;
 
-		if (layerConfig.value("bottleneck", channels) != channels)
-			return false;
-
-		if (!layerConfig.contains("kernel_sizes"))
-			return false;
-
-		if (!CheckIntegerSequence(layerConfig.at("kernel_sizes"), a2KernelSizes))
-			return false;
-
-		if (!layerConfig.contains("dilations"))
+		if (!layerConfig.contains("kernel_sizes") || !CheckIntegerSequence(layerConfig.at("kernel_sizes"), a2KernelSizes))
 			return false;
 
 		if (!CheckIntegerSequence(layerConfig.at("dilations"), a2Dilations))
 			return false;
 
-		if (!layerConfig.contains("activation"))
+		if (!AllActivations(layerConfig.at("activation"), IsInternalLeakyReLU))
 			return false;
 
-		for (const auto& activation : layerConfig.at("activation"))
-		{
-			if (!activation.contains("type"))
-				return false;
-
-			if (activation.at("type") != "LeakyReLU")
-				return false;
-
-			if (!ApproxEqual(activation.value("negative_slope", 0.01f), 0.01f))
-				return false;
-		}
-
-		if (layerConfig.contains("secondary_activation"))
-		{
-			for (const auto& activation : layerConfig.at("secondary_activation"))
-			{
-				if (!activation.is_null())
-					return false;
-			}
-		}
-
-		if (layerConfig.contains("gating_mode"))
-		{
-			for (const auto& gating : layerConfig.at("gating_mode"))
-			{
-				if (!gating.is_null() && (gating != "none"))
-					return false;
-			}
-		}
-
-		if (!layerConfig.contains("head"))
+		if (!HasNonNull(layerConfig, "head"))
 			return false;
 
 		const auto& head = layerConfig.at("head");
 
-		if (head.value("out_channels", 1) != 1)
-			return false;
-
-		if (head.value("kernel_size", 16) != 16)
-			return false;
-
-		if (head.value("head_dilation", 1) != 1)
-			return false;
-
-		if (!head.value("bias", true))
-			return false;
-
-		if (!IsActive(layerConfig, "layer1x1"))
-			return false;
-
-		if (layerConfig.at("layer1x1").value("groups", 1) != 1)
-			return false;
-
-		for (auto& key : { "head1x1", "conv_pre_film", "conv_post_film", "input_mixin_pre_film", "input_mixin_post_film",
-							"activation_pre_film", "activation_post_film", "layer1x1_post_film", "head1x1_post_film" })
-		{
-			if (IsActive(layerConfig, key))
-				return false;
-		}
-
-		if (layerConfig.value("groups_input", 1) != 1)
-			return false;
-
-		if (layerConfig.value("groups_input_mixin", 1) != 1)
-			return false;
-
-		if (HasNonNull(layerConfig, "slimmable"))
-			return false;
-
-		return true;
+		return (head.value("kernel_size", 16) == 16) && (head.value("head_dilation", 1) == 1) && head.value("bias", true);
 	}
 
 	NeuralModel* NeuralModelLoader::CreateFromFile(const std::filesystem::path& modelPath, bool doPrewarm)
@@ -361,17 +413,17 @@ namespace NeuralAudio
 			}
 
 
+			const bool isA2 = (newModel == nullptr) && NAMIsA2(modelJson.at("version"));
+
 			if (newModel == nullptr)
 			{
-				std::string version = modelJson.at("version");
-
 #ifdef BUILD_NAMCORE
 				bool loadA2WithNAMCore = true;
 
 #ifdef BUILD_STATIC_INTERNAL_NAMA2
 				loadA2WithNAMCore = false;
 #endif
-				if ((wavenetLoadMode == EModelLoadMode::NAMCore) || (NAMIsA2(version) && (loadA2WithNAMCore || !NAMIsA2Standard(modelJson))))
+				if ((wavenetLoadMode == EModelLoadMode::NAMCore) || (isA2 && (loadA2WithNAMCore || !NAMIsInternalA2(modelJson))))
 				{
 					NAMModel* model = new NAMModel;
 
@@ -389,12 +441,15 @@ namespace NeuralAudio
 			{
 				if (arch == "WaveNet")
 				{
+					if (isA2 && !NAMIsInternalA2(modelJson))
+						throw std::runtime_error("Model uses A2 features that are only supported by NAM Core");
+
 					if (config.at("layers").size() == 1)
 					{
 #ifdef BUILD_STATIC_INTERNAL_NAMA2
 						auto& layerConfig = config.at("layers").at(0);
 
-						if (CheckIntegerSequence(layerConfig.at("dilations"), a2Dilations))
+						if (NAMIsA2Standard(modelJson))
 						{
 							if (layerConfig.at("channels") == 3)
 							{
@@ -423,7 +478,7 @@ namespace NeuralAudio
 						}
 #endif
 					}
-					else if (config.at("layers").size() == 2)
+					else if ((config.at("layers").size() == 2) && !isA2)	// The static A1 models expect the A1 file format
 					{
 						auto& firstLayerConfig = config.at("layers").at(0);
 						auto& secondLayerConfig = config.at("layers").at(1);

@@ -19,12 +19,6 @@
 #define LAYER_ARRAY_BUFFER_PADDING 24
 #endif
 
-enum EActivationType
-{
-	Tanh,
-	LeakyReLU
-};
-
 namespace NeuralAudio
 {
 	template <typename T, int Channels, int ReceptiveFieldSize>
@@ -150,98 +144,10 @@ namespace NeuralAudio
 #if MULTIFRAME_8X8_CONVOLUTION != 0
 			if constexpr ((((InChannels == 8) && (OutChannels == 8)) || ((InChannels == 16) && (OutChannels == 16)) || ((InChannels == 4) && (OutChannels == 4)) || ((InChannels == 2) && (OutChannels == 2))) && DoBias)
 			{
-				// Based on @jfsantos NAM Core implementation - https://github.com/sdatkinson/NeuralAmpModelerCore/pull/277
-
 				constexpr size_t tileSize = (InChannels == 16) ? (MULTIFRAME_8X8_CONVOLUTION / 2) : MULTIFRAME_8X8_CONVOLUTION;
-				const size_t nFTile = (numFrames / tileSize) * tileSize;
 
-				for (size_t f = 0; f < nFTile; f += tileSize)
-				{
-					alignas(CHANNEL_BUFFER_ALIGN) T a[tileSize][InChannels]{};
-
-					for (size_t k = 0; k < KernelSize; k++)
-					{
-						const T* __restrict W = weightPtrs[k];
-						const auto offset = Dilation * (k + 1 - KernelSize);
-						const T* __restrict hb = channelBuffer.buffer.GetDataConst(channelBuffer.bufferStart + offset + f);
-
-						for (size_t cp = 0; cp < InChannels; cp++)
-						{
-							const T* __restrict Wcol = W + cp * InChannels;
-
-							if constexpr (tileSize == 2)
-							{
-								const T h0 = hb[cp], h1 = hb[InChannels + cp];
-
-								for (size_t o = 0; o < InChannels; o++)
-								{
-									const T wo = Wcol[o];
-									a[0][o] += wo * h0;
-									a[1][o] += wo * h1;
-								}
-							}
-							else if constexpr (tileSize == 4)
-							{
-								const T h0 = hb[cp], h1 = hb[InChannels + cp], h2 = hb[2 * InChannels + cp], h3 = hb[3 * InChannels + cp];
-
-								for (size_t o = 0; o < InChannels; o++)
-								{
-									const T wo = Wcol[o];
-									a[0][o] += wo * h0;
-									a[1][o] += wo * h1;
-									a[2][o] += wo * h2;
-									a[3][o] += wo * h3;
-								}
-							}
-							else // tileSize == 8
-							{
-								const T h0 = hb[cp], h1 = hb[InChannels + cp], h2 = hb[2 * InChannels + cp], h3 = hb[3 * InChannels + cp];
-								const T h4 = hb[4 * InChannels + cp], h5 = hb[5 * InChannels + cp], h6 = hb[6 * InChannels + cp], h7 = hb[7 * InChannels + cp];
-
-								for (size_t o = 0; o < InChannels; o++)
-								{
-									const T wo = Wcol[o];
-									a[0][o] += wo * h0;
-									a[1][o] += wo * h1;
-									a[2][o] += wo * h2;
-									a[3][o] += wo * h3;
-									a[4][o] += wo * h4;
-									a[5][o] += wo * h5;
-									a[6][o] += wo * h6;
-									a[7][o] += wo * h7;
-								}
-							}
-						}
-					}
-
-					for (size_t ti = 0; ti < tileSize; ti++)
-						std::memcpy(outputPtr + static_cast<size_t>(f + ti) * InChannels, a[ti], InChannels * sizeof(T));
-				}
-
-				// Scalar tail for any frames past the tile-aligned boundary.
-				for (size_t f = nFTile; f < numFrames; f++)
-				{
-					T* zf = outputPtr + static_cast<size_t>(f) * InChannels;
-
-					for (size_t o = 0; o < InChannels; o++)
-						zf[o] = TCONST(0.0);
-
-					for (size_t k = 0; k < KernelSize; k++)
-					{
-						const T* W = weightPtrs[k];
-						const auto offset = Dilation * (k + 1 - KernelSize);
-						const T* h = channelBuffer.buffer.GetDataConst(channelBuffer.bufferStart + offset + f);
-
-						for (int cp = 0; cp < InChannels; cp++)
-						{
-							const T hv = h[cp];
-							const T* Wcol = W + cp * InChannels;
-
-							for (size_t o = 0; o < InChannels; o++)
-								zf[o] += Wcol[o] * hv;
-						}
-					}
-				}
+				TiledConvolution<OutChannels, OutChannels, EOutputInit::Colwise>::template Process<tileSize>(channelBuffer.buffer.GetDataConst(channelBuffer.bufferStart), outputPtr,
+					[this](size_t k) { return weightPtrs[k]; }, bias.data(), ConstSize<InChannels>{}, ConstSize<OutChannels>{}, ConstSize<KernelSize>{}, Dilation, numFrames);
 			}
 			else
 #endif
@@ -289,10 +195,10 @@ namespace NeuralAudio
 							output.GetEigenMap().noalias() += weights[k].GetEigenMapConst() * inBlock.GetEigenMapConst();
 					}
 				}
-			}
 
-			if constexpr (DoBias && !MatMul<T, InChannels, OutChannels>::HasKernel())
-				output.GetEigenMap().colwise() += bias;
+				if constexpr (DoBias && !MatMul<T, InChannels, OutChannels>::HasKernel())
+					output.GetEigenMap().colwise() += bias;
+			}
 		}
 
 	private:
@@ -767,7 +673,7 @@ namespace NeuralAudio
 				{
 					if constexpr (layerIndex == 0)
 					{
-						std::get<layerIndex>(layerArrays).Process(conditionSpan, conditionSpan, headArraySpan);
+						std::get<layerIndex>(layerArrays).template Process<(LastLayerArray > 0)>(conditionSpan, conditionSpan, headArraySpan);
 					}
 					else if constexpr (layerIndex == LastLayerArray)
 					{

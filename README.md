@@ -19,9 +19,9 @@ For WaveNet, the internal implementation supports optimized static implementatio
 
 For LSTM, the internal implementation supports optimized static models architectures for 1x8, 1x12, 1x16, 1x24, 2x8, 2x12, and 2x16 models.
 
-All A1 NAM files with WaveNet and LSTM architectures not supported statically will fall back on a less performant dynamic implementation.
+NAM files with WaveNet and LSTM architectures not supported statically will fall back on a dynamic implementation.
 
-All non-standard A2 models currently use the NAM Core implementation (and consequently require building with NAM Core enabled).
+For A2, the dynamic WaveNet supports any number of layer arrays, channels, kernel sizes, dilations and head sizes, with Tanh or LeakyReLU (0.01 slope) activations. A2 models that use other features (such as gating, FiLM, bottlenecks or other activations) use the NAM Core implementation, and consequently require building with NAM Core enabled.
 
 All keras models not supported internally will fall back to the RTNeural implementation.
 
