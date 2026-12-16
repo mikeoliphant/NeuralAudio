@@ -4,7 +4,6 @@
 // with some template ideas from https://github.com/jatinchowdhury18/RTNeural-NAM
 
 #include <algorithm>
-#include <array>
 #include <cassert>
 #include <vector>
 #include "ChannelBuffer.h"
@@ -95,8 +94,8 @@ namespace NeuralAudio
 
 		static constexpr size_t PaddedRows = Panels::GetPaddedRows(OutChannels);
 
-		alignas(CHANNEL_BUFFER_ALIGN) std::array<T, PaddedRows * InChannels * KernelSize> weights{};
-		alignas(CHANNEL_BUFFER_ALIGN) std::array<T, PaddedRows> bias{};		// Zero if there is no bias
+		ChannelBuffer<T, 1, PaddedRows * InChannels * KernelSize> panelWeights;		// For each panel: [kernel][in channel][panel width]
+		ChannelBuffer<T, 1, PaddedRows> panelBias;		// For each panel: [panel width]. Zero if there is no bias
 
 		template <EOutputInit Init, size_t Row = 0>
 		inline void ProcessPanels(const T* input, T* output, const size_t numFrames) const
@@ -104,10 +103,10 @@ namespace NeuralAudio
 			constexpr size_t NumRows = std::min(MaxPanelRows, OutChannels - Row);
 			constexpr size_t Width = Panels::GetPanelWidth(NumRows);
 
-			const T* panelWeights = weights.data() + (Row * InChannels * KernelSize);
+			const T* weights = panelWeights.GetDataConst(Row * InChannels * KernelSize);
 
 			TiledConvolution<NumRows, Width, Init>::template Process<TileFrames>(input, output + Row,
-				[panelWeights](size_t k) { return panelWeights + (k * InChannels * Width); }, bias.data() + Row,
+				[weights](size_t k) { return weights + (k * InChannels * Width); }, panelBias.GetDataConst(Row),
 				ConstSize<InChannels>{}, ConstSize<OutChannels>{}, ConstSize<KernelSize>{}, Dilation, numFrames);
 
 			if constexpr ((Row + NumRows) < OutChannels)
@@ -115,6 +114,13 @@ namespace NeuralAudio
 		}
 
 	public:
+		ConvolutionWeightsT()
+		{
+			// The padding has to be zero, and so does the bias if it isn't used
+			panelWeights.SetZero();
+			panelBias.SetZero();
+		}
+
 		static constexpr size_t GetNumWeights()
 		{
 			return (OutChannels * InChannels * KernelSize) + (DoBias ? OutChannels : 0);
@@ -122,12 +128,12 @@ namespace NeuralAudio
 
 		void SetWeights(std::vector<float>::iterator& inWeights)
 		{
-			Panels::SetWeights(weights.data(), inWeights, InChannels, OutChannels, KernelSize);
+			Panels::SetWeights(panelWeights.GetData(), inWeights, InChannels, OutChannels, KernelSize);
 
 			if constexpr (DoBias)
 			{
 				for (size_t i = 0; i < OutChannels; i++)
-					bias[i] = *(inWeights++);
+					panelBias(0, i) = *(inWeights++);
 			}
 		}
 

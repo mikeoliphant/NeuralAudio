@@ -88,24 +88,24 @@ namespace NeuralAudio
 				return Cols;
 			}
 
-			T* GetData() override
+			T* GetData() final
 			{
 				return data[0].data();
 			}
 
-			const T* GetDataConst() const override
+			const T* GetDataConst() const final
 			{
 				return data[0].data();
 			}
 
-			T* GetData(size_t startCol) override
+			T* GetData(size_t startCol) final
 			{
-				return data[startCol].data();
+				return data[0].data() + (startCol * Channels);
 			}
 
-			const T* GetDataConst(size_t startCol) const override
+			const T* GetDataConst(size_t startCol) const final
 			{
-				return data[startCol].data();
+				return data[0].data() + (startCol * Channels);
 			}
 
 			void SetZero() override
@@ -203,22 +203,22 @@ namespace NeuralAudio
 			return numCols;
 		}
 
-		T* GetData() override
+		T* GetData() final
 		{
 			return data;
 		}
 
-		const T* GetDataConst() const override
+		const T* GetDataConst() const final
 		{
 			return data;
 		}
 
-		T* GetData(size_t startCol) override
+		T* GetData(size_t startCol) final
 		{
 			return data + (startCol * GetNumChannels());
 		}
 
-		const T* GetDataConst(size_t startCol) const override
+		const T* GetDataConst(size_t startCol) const final
 		{
 			return data + (startCol * GetNumChannels());
 		}
@@ -311,12 +311,14 @@ namespace NeuralAudio
 		std::vector<T, Eigen::aligned_allocator<T>> storage;
 	};
 
+	// A range of columns of a buffer. It must not be used after the buffer is given different memory.
 	template<typename T, int Channels>
 	class ChannelRowSpan
 	{
 		public:
 			ChannelRowSpan(ChannelBufferBase<T, Channels>& baseBuffer) :
 				buffer(&baseBuffer),
+				data(baseBuffer.GetData()),
 				startCol(0),
 				numCols(baseBuffer.GetNumCols())
 			{
@@ -324,6 +326,7 @@ namespace NeuralAudio
 
 			ChannelRowSpan(ChannelBufferBase<T, Channels>* baseBuffer) :
 				buffer(baseBuffer),
+				data(baseBuffer->GetData()),
 				startCol(0),
 				numCols(baseBuffer->GetNumCols())
 			{
@@ -332,6 +335,7 @@ namespace NeuralAudio
 
 			ChannelRowSpan(ChannelBufferBase<T, Channels>* baseBuffer, size_t startCol, size_t numCols) :
 				buffer(baseBuffer),
+				data(baseBuffer->GetData(startCol)),
 				startCol(startCol),
 				numCols(numCols)
 			{
@@ -341,6 +345,7 @@ namespace NeuralAudio
 
 			ChannelRowSpan(ChannelBufferBase<T, Channels>* baseBuffer, size_t numCols) :
 				buffer(baseBuffer),
+				data(baseBuffer->GetData()),
 				startCol(0),
 				numCols(numCols)
 			{
@@ -349,12 +354,12 @@ namespace NeuralAudio
 
 			const ChannelRowSpan<T, Channels> Slice(size_t startCol, size_t numCols) const
 			{
-				return ChannelRowSpan<T, Channels>(buffer, this->startCol + startCol, numCols);
+				return ChannelRowSpan<T, Channels>(buffer, GetData(startCol), this->startCol + startCol, numCols);
 			}
 
 			const ChannelRowSpan<T, Channels> Slice(size_t numCols) const
 			{
-				return ChannelRowSpan<T, Channels>(buffer, this->startCol, numCols);
+				return ChannelRowSpan<T, Channels>(buffer, data, startCol, numCols);
 			}
 
 			size_t GetSize() const
@@ -379,32 +384,32 @@ namespace NeuralAudio
 
 			T& operator()(size_t row, size_t col)
 			{
-				return (*buffer)(row, startCol + col);
+				return data[(col * GetNumChannels()) + row];
 			}
 
 			const T& operator()(size_t row, size_t col) const
 			{
-				return (*buffer)(row, startCol + col);
+				return data[(col * GetNumChannels()) + row];
 			}
 
 			T* GetData() const
-			{				
-				return buffer->GetData(startCol);
+			{
+				return data;
 			}
 
 			const T* GetDataConst() const
 			{
-				return buffer->GetDataConst(startCol);
+				return data;
 			}
 
 			T* GetData(size_t startCol) const
 			{
-				return buffer->GetData(this->startCol + startCol);
+				return data + (startCol * GetNumChannels());
 			}
 
 			const T* GetDataConst(size_t startCol) const
 			{
-				return buffer->GetDataConst(this->startCol + startCol);
+				return data + (startCol * GetNumChannels());
 			}
 
 			Eigen::Map<Eigen::Matrix<T, Channels, Eigen::Dynamic>> GetEigenMap() const
@@ -446,7 +451,18 @@ namespace NeuralAudio
 			}
 
 		private:
+			// For slices of a span, which already has the data pointer
+			ChannelRowSpan(ChannelBufferBase<T, Channels>* baseBuffer, T* data, size_t startCol, size_t numCols) :
+				buffer(baseBuffer),
+				data(data),
+				startCol(startCol),
+				numCols(numCols)
+			{
+				assert(numCols <= (baseBuffer->GetNumCols() - startCol));
+			}
+
 			ChannelBufferBase<T, Channels>* const buffer;
+			T* const data;		// Looked up once, to avoid a virtual call for every access
 			const size_t startCol;
 			const size_t numCols;
 	};
