@@ -4,6 +4,11 @@
 [submodule "deps/RTNeural"]
 	path = deps/RTNeural
 	url = https://github.com/mikeoliphant/RTNeural
+[submodule "deps/eigen"]
+	path = deps/eigen
+	url = https://github.com/mikeoliphant/eigen
+	branch = 5.0
+	shallow = true
 [submodule "deps/math_approx"]
 	path = deps/math_approx
 	url = https://github.com/Chowdhury-DSP/math_approx
