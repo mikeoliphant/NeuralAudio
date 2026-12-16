@@ -22,7 +22,7 @@
 namespace NeuralAudio
 {
 	template <typename T, int Channels, int ReceptiveFieldSize>
-	class ChannelHistoryBuffer
+	class ChannelHistoryBufferT
 	{
 	public:
 		static constexpr auto BufferSize = (ReceptiveFieldSize == 0) ? WAVENET_MAX_NUM_FRAMES : ReceptiveFieldSize + ((LAYER_ARRAY_BUFFER_PADDING + 1) * WAVENET_MAX_NUM_FRAMES);
@@ -89,7 +89,7 @@ namespace NeuralAudio
 	{
 	public:
 		static constexpr auto ReceptiveFieldSize = (KernelSize - 1) * Dilation;
-		ChannelHistoryBuffer<T, InChannels, ReceptiveFieldSize> channelBuffer;
+		ChannelHistoryBufferT<T, InChannels, ReceptiveFieldSize> channelBuffer;
 
 		size_t GetNumWeights()
 		{
@@ -393,18 +393,14 @@ namespace NeuralAudio
 				WAVENET_MATH<T>::template LeakyReLU<Channels>(block);
 			}
 
-			headInput.GetEigenMap().noalias() += block.GetEigenMapConst();
-
-			//headInput.AddData(block);
+			headInput.AddData(block);
 
 			if constexpr (NeedOutput)
 			{
 				oneByOne.Process(block, output);
 
-				output.GetEigenMap().noalias() += conv1D.GetInputBuffer(numFrames).GetEigenMapConst();
+				output.AddData(conv1D.GetInputBuffer(numFrames));
 			}
-
-			//output.AddData(conv1D.GetInputBuffer(numFrames));
 		}
 	};
 
@@ -557,9 +553,7 @@ namespace NeuralAudio
 
 			//headRechannel.channelBuffer.buffer.middleCols(headRechannel.channelBuffer.bufferStart, numFrames).noalias() = headInputs.leftCols(numFrames);	// Should be able to avoid this copy
 
-			//headRechannel.GetInputBuffer(numFrames).CopyData(headInputs);
-
-			headRechannel.GetInputBuffer(numFrames).GetEigenMap().noalias() = headInputs.GetEigenMapConst();
+			headRechannel.GetInputBuffer(numFrames).CopyData(headInputs);
 			headRechannel.Process(headOutputs.Slice(numFrames));
 			headRechannel.channelBuffer.AdvanceFrames(numFrames);
 		}

@@ -26,7 +26,7 @@ namespace NeuralAudio
 	template<typename T>
 	struct StdMath
 	{
-		template<size_t Channels>
+		template<int Channels>
 		static void Tanh(ChannelRowSpan<T, Channels>& channelBuffer)
 		{
 			T* data = channelBuffer.GetData();
@@ -48,7 +48,7 @@ namespace NeuralAudio
 			return TCONST(1.0) / (TCONST(1.0)+ std::exp(-x));
 		}
 
-		template<size_t Channels>
+		template<int Channels>
 		static void LeakyReLU(ChannelRowSpan<T, Channels> channelBuffer)
 		{
 			T* data = channelBuffer.GetData();
@@ -74,7 +74,7 @@ namespace NeuralAudio
 	template<typename T>
 	struct FastMath
 	{
-		template<size_t Channels>
+		template<int Channels>
 		static void Tanh(ChannelRowSpan<T, Channels>& channelBuffer)
 		{
 			T* data = channelBuffer.GetData();
@@ -101,7 +101,7 @@ namespace NeuralAudio
 			return  TCONST(0.5) * (Tanh(x * TCONST(0.5)) + TCONST(1));
 		}
 
-		template<size_t Channels>
+		template<int Channels>
 		static void LeakyReLU(ChannelRowSpan<T, Channels> channelBuffer)
 		{
 			T* data = channelBuffer.GetData();
@@ -127,7 +127,7 @@ namespace NeuralAudio
 	template<typename T>
 	struct EigenMath
 	{
-		template<size_t Channels>
+		template<int Channels>
 		static void Tanh(ChannelRowSpan<T, Channels>& channelBuffer)
 		{
 			auto map = channelBuffer.GetEigenMap();
@@ -140,7 +140,7 @@ namespace NeuralAudio
 			return Eigen::numext::tanh(x);
 		}
 
-		template<size_t Channels>
+		template<int Channels>
 		static void LeakyReLU(ChannelRowSpan<T, Channels> channelBuffer)
 		{
 			auto map = channelBuffer.GetEigenMap();

@@ -4,13 +4,11 @@
 // with some template ideas from https://github.com/jatinchowdhury18/RTNeural-NAM
 
 #include <algorithm>
-#include <cstring>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
-#include <Eigen/Dense>
-#include <Eigen/Core>
 #include "Activation.h"
+#include "ChannelBuffer.h"
 #include "MatMul.h"
 
 #ifndef WAVENET_MAX_NUM_FRAMES
@@ -23,25 +21,37 @@
 
 namespace NeuralAudio
 {
-	// A dilated convolution for any number of channels and any kernel size.
+	using DynamicBuffer = ChannelBufferAllocated<float>;
+	using DynamicSpan = ChannelRowSpan<float, DynamicChannels>;
+
+	// The weights of a convolution with any number of channels and any kernel size.
 	//
 	// The output channels are split into panels of up to 8 rows. Each panel's weights are stored contiguously, zero-padded
-	// to a SIMD-friendly width, and several frames are calculated at once so that the accumulators can stay in registers.
-	class Conv1D
+	// to a SIMD-friendly width, for use with TiledConvolution.
+	class ConvolutionWeights
 	{
 	private:
 		static constexpr size_t MaxPanelRows = 8;
+
 		size_t inChannels;
 		size_t outChannels;
 		size_t kernelSize;
 		bool doBias;
 		size_t dilation;
-		Eigen::VectorXf panelWeights;	// For each panel: [kernel][in channel][panel width]
-		Eigen::VectorXf panelBias;		// For each panel: [panel width]. Zero if there is no bias
+		size_t paddedRows;
+		DynamicBuffer panelWeights;		// For each panel: [kernel][in channel][panel width]
+		DynamicBuffer panelBias;		// For each panel: [panel width]. Zero if there is no bias
 
 		static constexpr size_t GetPanelWidth(size_t numRows)
 		{
 			return (numRows > 4) ? 8 : ((numRows > 2) ? 4 : numRows);
+		}
+
+		static size_t GetPaddedRows(size_t numRows)
+		{
+			const size_t lastPanelRows = numRows % MaxPanelRows;
+
+			return (numRows - lastPanelRows) + GetPanelWidth(lastPanelRows);
 		}
 
 		template <size_t NumRows, EOutputInit Init>
@@ -58,8 +68,8 @@ namespace NeuralAudio
 		template <EOutputInit Init>
 		void ProcessPanels(const float* input, float* output, const size_t numFrames) const
 		{
-			const float* weights = panelWeights.data();
-			const float* bias = panelBias.data();
+			const float* weights = panelWeights.GetDataConst();
+			const float* bias = panelBias.GetDataConst();
 
 			for (size_t row = 0; row < outChannels; row += MaxPanelRows)
 			{
@@ -84,20 +94,16 @@ namespace NeuralAudio
 		}
 
 	public:
-		Conv1D(size_t inChannels, size_t outChannels, size_t kernelSize, bool doBias, size_t dilation) :
+		ConvolutionWeights(size_t inChannels, size_t outChannels, size_t kernelSize, bool doBias, size_t dilation) :
 			inChannels(inChannels),
 			outChannels(outChannels),
 			kernelSize(kernelSize),
 			doBias(doBias),
-			dilation(dilation)
+			dilation(dilation),
+			paddedRows(GetPaddedRows(outChannels)),
+			panelWeights(1, paddedRows * inChannels * kernelSize),
+			panelBias(1, paddedRows)
 		{
-			size_t paddedRows = 0;
-
-			for (size_t row = 0; row < outChannels; row += MaxPanelRows)
-				paddedRows += GetPanelWidth(std::min(MaxPanelRows, outChannels - row));
-
-			panelWeights.setZero(paddedRows * inChannels * kernelSize);
-			panelBias.setZero(paddedRows);
 		}
 
 		size_t GetReceptiveFieldSize() const
@@ -119,7 +125,7 @@ namespace NeuralAudio
 				const size_t panelStart = i - panelRow;
 				const size_t width = GetPanelWidth(std::min(MaxPanelRows, outChannels - panelStart));
 
-				float* weights = panelWeights.data() + (panelStart * inChannels * kernelSize);
+				float* weights = panelWeights.GetData(panelStart * inChannels * kernelSize);
 
 				for (size_t j = 0; j < inChannels; j++)
 					for (size_t k = 0; k < kernelSize; k++)
@@ -129,83 +135,68 @@ namespace NeuralAudio
 			if (doBias)
 			{
 				for (size_t i = 0; i < outChannels; i++)
-					panelBias(i) = *(inWeights++);
+					panelBias(0, i) = *(inWeights++);
 			}
 		}
 
-		// "input" is the first frame to process. It must be preceded by GetReceptiveFieldSize() frames of history.
-		void Process(const float* input, float* output, const size_t numFrames) const
+		// "input" must be preceded by GetReceptiveFieldSize() frames of history in its buffer
+		template <EOutputInit Init>
+		void Process(const DynamicSpan& input, const DynamicSpan& output) const
 		{
-			ProcessPanels<EOutputInit::Colwise>(input, output, numFrames);
-		}
+			assert((input.GetNumChannels() == inChannels) && (output.GetNumChannels() == outChannels));
+			assert(input.GetNumCols() == output.GetNumCols());
+			assert((Init == EOutputInit::Colwise) || !doBias);
 
-		// Adds to the output. Only for layers without a bias.
-		void ProcessAcc(const float* input, float* output, const size_t numFrames) const
-		{
-			ProcessPanels<EOutputInit::Accumulate>(input, output, numFrames);
-		}
-	};
-
-	class DenseLayer : public Conv1D
-	{
-	public:
-		DenseLayer(size_t inSize, size_t outSize, bool doBias) :
-			Conv1D(inSize, outSize, 1, doBias, 1)
-		{
+			ProcessPanels<Init>(input.GetDataConst(), output.GetData(), output.GetNumCols());
 		}
 	};
 
-	class ChannelHistory
+	class ChannelHistoryBuffer
 	{
 	private:
 		size_t receptiveFieldSize;
 		size_t bufferStart;
-		Eigen::MatrixXf buffer;
+		DynamicBuffer buffer;
 
 	public:
-		ChannelHistory(size_t channels, size_t receptiveFieldSize) :
+		ChannelHistoryBuffer(size_t channels, size_t receptiveFieldSize) :
 			receptiveFieldSize(receptiveFieldSize),
 			bufferStart(receptiveFieldSize),
 			buffer(channels, receptiveFieldSize + ((LAYER_ARRAY_BUFFER_PADDING + 1) * WAVENET_MAX_NUM_FRAMES))
 		{
-			buffer.setZero();
 		}
 
 		void AllocBuffer(size_t allocNum)
 		{
+			buffer.SetZero();
+
 			// offset prevents buffer rewinds of various layers from happening at the same time
 #if (LAYER_ARRAY_BUFFER_PADDING == 0)
 			(void)allocNum;
 
 			bufferStart = receptiveFieldSize;
 #else
-			bufferStart = buffer.cols() - (WAVENET_MAX_NUM_FRAMES * ((allocNum % LAYER_ARRAY_BUFFER_PADDING) + 1));	// Do the modulo to handle cases where LAYER_ARRAY_BUFFER_PADDING is not big enough to handle offset
+			bufferStart = buffer.GetNumCols() - (WAVENET_MAX_NUM_FRAMES * ((allocNum % LAYER_ARRAY_BUFFER_PADDING) + 1));	// Do the modulo to handle cases where LAYER_ARRAY_BUFFER_PADDING is not big enough to handle offset
 #endif
 		}
 
-		// The current frames, preceded by receptiveFieldSize frames of history
-		float* GetData()
+		// The current frames. They are preceded by receptiveFieldSize frames of history.
+		DynamicSpan GetCurrent(const size_t numFrames)
 		{
-			return buffer.col(bufferStart).data();
-		}
-
-		auto GetBlock(const size_t numFrames)
-		{
-			return buffer.middleCols(bufferStart, numFrames);
+			return buffer.Slice(bufferStart, numFrames);
 		}
 
 		void AdvanceFrames(const size_t numFrames)
 		{
 			bufferStart += numFrames;
 
-			if ((bufferStart + WAVENET_MAX_NUM_FRAMES) > (size_t)buffer.cols())
+			if ((bufferStart + WAVENET_MAX_NUM_FRAMES) > buffer.GetNumCols())
 				RewindBuffer();
 		}
 
 		void RewindBuffer()
 		{
-			// The blocks overlap if the receptive field is bigger than the padding
-			std::memmove(buffer.data(), buffer.data() + ((bufferStart - receptiveFieldSize) * buffer.rows()), receptiveFieldSize * buffer.rows() * sizeof(float));
+			buffer.Slice(0, receptiveFieldSize).CopyData(buffer.Slice(bufferStart - receptiveFieldSize, receptiveFieldSize));
 
 			bufferStart = receptiveFieldSize;
 		}
@@ -213,10 +204,89 @@ namespace NeuralAudio
 		// Fill the history with the current frame
 		void CopyBuffer()
 		{
+			auto slice = buffer.Slice(bufferStart, 1);
+
 			for (size_t offset = 1; offset < receptiveFieldSize + 1; offset++)
 			{
-				buffer.col(bufferStart - offset) = buffer.col(bufferStart);
+				buffer.Slice(bufferStart - offset, 1).CopyData(slice);
 			}
+		}
+	};
+
+	class Conv1D
+	{
+	private:
+		ConvolutionWeights weights;
+		ChannelHistoryBuffer channelBuffer;
+
+	public:
+		Conv1D(size_t inChannels, size_t outChannels, size_t kernelSize, bool doBias, size_t dilation) :
+			weights(inChannels, outChannels, kernelSize, doBias, dilation),
+			channelBuffer(inChannels, weights.GetReceptiveFieldSize())
+		{
+		}
+
+		size_t GetReceptiveFieldSize() const
+		{
+			return weights.GetReceptiveFieldSize();
+		}
+
+		size_t GetNumWeights() const
+		{
+			return weights.GetNumWeights();
+		}
+
+		void SetWeights(std::vector<float>::iterator& inWeights)
+		{
+			weights.SetWeights(inWeights);
+		}
+
+		ChannelHistoryBuffer& GetChannelBuffer()
+		{
+			return channelBuffer;
+		}
+
+		DynamicSpan GetInputBuffer(const size_t numFrames)
+		{
+			return channelBuffer.GetCurrent(numFrames);
+		}
+
+		void Process(const DynamicSpan& output)
+		{
+			weights.Process<EOutputInit::Colwise>(GetInputBuffer(output.GetNumCols()), output);
+		}
+	};
+
+	class DenseLayer
+	{
+	private:
+		ConvolutionWeights weights;
+
+	public:
+		DenseLayer(size_t inChannels, size_t outChannels, bool doBias) :
+			weights(inChannels, outChannels, 1, doBias, 1)
+		{
+		}
+
+		size_t GetNumWeights() const
+		{
+			return weights.GetNumWeights();
+		}
+
+		void SetWeights(std::vector<float>::iterator& inWeights)
+		{
+			weights.SetWeights(inWeights);
+		}
+
+		void Process(const DynamicSpan& input, const DynamicSpan& output) const
+		{
+			weights.Process<EOutputInit::Colwise>(input, output);
+		}
+
+		// Adds to the output. Only for layers without a bias.
+		void ProcessAcc(const DynamicSpan& input, const DynamicSpan& output) const
+		{
+			weights.Process<EOutputInit::Accumulate>(input, output);
 		}
 	};
 
@@ -241,21 +311,24 @@ namespace NeuralAudio
 		DenseLayer inputMixin;
 		DenseLayer oneByOne;
 		EActivationType activation;
-		ChannelHistory history;
 
 	public:
 		WaveNetLayer(size_t conditionSize, size_t channels, size_t kernelSize, size_t dilation, EActivationType activation) :
 			conv1D(channels, channels, kernelSize, true, dilation),
 			inputMixin(conditionSize, channels, false),
 			oneByOne(channels, channels, true),
-			activation(activation),
-			history(channels, conv1D.GetReceptiveFieldSize())
+			activation(activation)
 		{
 		}
 
-		ChannelHistory& GetHistory()
+		ChannelHistoryBuffer& GetChannelBuffer()
 		{
-			return history;
+			return conv1D.GetChannelBuffer();
+		}
+
+		DynamicSpan GetInputBuffer(const size_t numFrames)
+		{
+			return conv1D.GetInputBuffer(numFrames);
 		}
 
 		size_t GetReceptiveFieldSize() const
@@ -275,34 +348,29 @@ namespace NeuralAudio
 			oneByOne.SetWeights(weights);
 		}
 
-		// "output" can be null if the residual output isn't needed
-		void Process(const float* condition, Eigen::MatrixXf& state, Eigen::MatrixXf& headInput, float* output, const size_t numFrames)
+		// "block" is working space, with the same size as the output
+		void Process(const DynamicSpan& condition, DynamicSpan block, const DynamicSpan& headInput, const DynamicSpan& output, const bool needOutput = true)
 		{
-			conv1D.Process(history.GetData(), state.data(), numFrames);
+			conv1D.Process(block);
 
-			inputMixin.ProcessAcc(condition, state.data(), numFrames);
-
-			float* data = state.data();
-			const size_t size = state.rows() * numFrames;
+			inputMixin.ProcessAcc(condition, block);
 
 			if (activation == EActivationType::Tanh)
 			{
-				for (size_t pos = 0; pos < size; pos++)
-					data[pos] = WAVENET_MATH<float>::Tanh(data[pos]);
+				WAVENET_MATH<float>::template Tanh<DynamicChannels>(block);
 			}
 			else
 			{
-				for (size_t pos = 0; pos < size; pos++)
-					data[pos] = WAVENET_MATH<float>::LeakyReLU(data[pos]);
+				WAVENET_MATH<float>::template LeakyReLU<DynamicChannels>(block);
 			}
 
-			headInput.leftCols(numFrames).noalias() += state.leftCols(numFrames);
+			headInput.AddData(block);
 
-			if (output != nullptr)
+			if (needOutput)
 			{
-				oneByOne.Process(state.data(), output, numFrames);
+				oneByOne.Process(block, output);
 
-				Eigen::Map<Eigen::MatrixXf>(output, state.rows(), numFrames).noalias() += history.GetBlock(numFrames);
+				output.AddData(conv1D.GetInputBuffer(output.GetNumCols()));
 			}
 		}
 	};
@@ -310,21 +378,17 @@ namespace NeuralAudio
 	class WaveNetLayerArray
 	{
 	private:
-		size_t channels;
 		std::vector<WaveNetLayer> layers;
 		DenseLayer rechannel;
 		Conv1D headRechannel;
-		ChannelHistory headHistory;
-		Eigen::MatrixXf state;
-		Eigen::MatrixXf arrayOutputs;
-		Eigen::MatrixXf headOutputs;
+		DynamicBuffer state;
+		DynamicBuffer arrayOutputs;
+		DynamicBuffer headOutputs;
 
 	public:
 		WaveNetLayerArray(const WaveNetLayerArrayConfig& config) :
-			channels(config.Channels),
 			rechannel(config.InputSize, config.Channels, false),
 			headRechannel(config.Channels, config.HeadSize, config.HeadKernelSize, config.HasHeadBias, config.HeadDilation),
-			headHistory(config.Channels, headRechannel.GetReceptiveFieldSize()),
 			state(config.Channels, WAVENET_MAX_NUM_FRAMES),
 			arrayOutputs(config.Channels, WAVENET_MAX_NUM_FRAMES),
 			headOutputs(config.HeadSize, WAVENET_MAX_NUM_FRAMES)
@@ -333,25 +397,16 @@ namespace NeuralAudio
 			{
 				layers.push_back(WaveNetLayer(config.ConditionSize, config.Channels, config.KernelSizes[i], config.Dilations[i], config.Activations[i]));
 			}
-
-			state.setZero();
-			arrayOutputs.setZero();
-			headOutputs.setZero();
 		}
 
-		Eigen::MatrixXf& GetArrayOutputs()
+		DynamicSpan GetArrayOutputs(const size_t numFrames)
 		{
-			return arrayOutputs;
+			return arrayOutputs.Slice(numFrames);
 		}
 
-		Eigen::MatrixXf& GetHeadOutputs()
+		DynamicSpan GetHeadOutputs(const size_t numFrames)
 		{
-			return headOutputs;
-		}
-
-		size_t GetNumChannels() const
-		{
-			return channels;
+			return headOutputs.Slice(numFrames);
 		}
 
 		size_t GetReceptiveFieldSize() const
@@ -370,10 +425,10 @@ namespace NeuralAudio
 		{
 			for (auto& layer : layers)
 			{
-				layer.GetHistory().AllocBuffer(allocNum++);
+				layer.GetChannelBuffer().AllocBuffer(allocNum++);
 			}
 
-			headHistory.AllocBuffer(allocNum++);
+			headRechannel.GetChannelBuffer().AllocBuffer(allocNum++);
 
 			return allocNum;
 		}
@@ -402,50 +457,55 @@ namespace NeuralAudio
 			headRechannel.SetWeights(weights);
 		}
 
-		void Prewarm(const float* layerInputs, const float* condition, Eigen::MatrixXf& headInputs)
+		void Prewarm(const DynamicSpan& layerInputs, const DynamicSpan& condition, const DynamicSpan& headInputs)
 		{
-			rechannel.Process(layerInputs, layers[0].GetHistory().GetData(), 1);
+			const size_t lastLayer = layers.size() - 1;
+
+			rechannel.Process(layerInputs, layers[0].GetInputBuffer(1));
 
 			for (size_t layerIndex = 0; layerIndex < layers.size(); layerIndex++)
 			{
-				const bool isLastLayer = (layerIndex + 1) == layers.size();
+				layers[layerIndex].GetChannelBuffer().CopyBuffer();
 
-				float* output = isLastLayer ? arrayOutputs.data() : layers[layerIndex + 1].GetHistory().GetData();
-
-				layers[layerIndex].GetHistory().CopyBuffer();
-				layers[layerIndex].Process(condition, state, headInputs, output, 1);
+				if (layerIndex == lastLayer)
+				{
+					layers[layerIndex].Process(condition, state.Slice(1), headInputs, arrayOutputs.Slice(1));
+				}
+				else
+				{
+					layers[layerIndex].Process(condition, state.Slice(1), headInputs, layers[layerIndex + 1].GetInputBuffer(1));
+				}
 			}
 
-			headHistory.GetBlock(1) = headInputs.leftCols(1);
-			headHistory.CopyBuffer();
-
-			headRechannel.Process(headHistory.GetData(), headOutputs.data(), 1);
+			headRechannel.GetInputBuffer(1).CopyData(headInputs);
+			headRechannel.GetChannelBuffer().CopyBuffer();
+			headRechannel.Process(headOutputs.Slice(1));
 		}
 
-		void Process(const float* layerInputs, const float* condition, Eigen::MatrixXf& headInputs, const size_t numFrames, const bool needOutput)
+		void Process(const DynamicSpan& layerInputs, const DynamicSpan& condition, const DynamicSpan& headInputs, const bool needOutput)
 		{
-			rechannel.Process(layerInputs, layers[0].GetHistory().GetData(), numFrames);
+			const size_t numFrames = condition.GetNumCols();
+			const size_t lastLayer = layers.size() - 1;
+
+			rechannel.Process(layerInputs, layers[0].GetInputBuffer(numFrames));
 
 			for (size_t layerIndex = 0; layerIndex < layers.size(); layerIndex++)
 			{
-				const bool isLastLayer = (layerIndex + 1) == layers.size();
+				if (layerIndex == lastLayer)
+				{
+					layers[layerIndex].Process(condition, state.Slice(numFrames), headInputs, arrayOutputs.Slice(numFrames), needOutput);
+				}
+				else
+				{
+					layers[layerIndex].Process(condition, state.Slice(numFrames), headInputs, layers[layerIndex + 1].GetInputBuffer(numFrames));
+				}
 
-				float* output = nullptr;
-
-				if (!isLastLayer)
-					output = layers[layerIndex + 1].GetHistory().GetData();
-				else if (needOutput)
-					output = arrayOutputs.data();
-
-				layers[layerIndex].Process(condition, state, headInputs, output, numFrames);
-				layers[layerIndex].GetHistory().AdvanceFrames(numFrames);
+				layers[layerIndex].GetChannelBuffer().AdvanceFrames(numFrames);
 			}
 
-			headHistory.GetBlock(numFrames) = headInputs.leftCols(numFrames);
-
-			headRechannel.Process(headHistory.GetData(), headOutputs.data(), numFrames);
-
-			headHistory.AdvanceFrames(numFrames);
+			headRechannel.GetInputBuffer(numFrames).CopyData(headInputs);
+			headRechannel.Process(headOutputs.Slice(numFrames));
+			headRechannel.GetChannelBuffer().AdvanceFrames(numFrames);
 		}
 	};
 
@@ -453,12 +513,14 @@ namespace NeuralAudio
 	{
 	private:
 		std::vector<WaveNetLayerArray> layerArrays;
-		Eigen::MatrixXf headArray;
+		DynamicBuffer condition;
+		DynamicBuffer headArray;
 		float headScale = 1.0f;
 		size_t maxFrames = WAVENET_MAX_NUM_FRAMES;
 
 	public:
 		WaveNetModel(const std::vector<WaveNetLayerArrayConfig>& layerArrayConfigs) :
+			condition(1, WAVENET_MAX_NUM_FRAMES),
 			headArray(layerArrayConfigs[0].Channels, WAVENET_MAX_NUM_FRAMES)
 		{
 			size_t allocNum = 0;
@@ -469,8 +531,6 @@ namespace NeuralAudio
 
 				allocNum = layerArrays.back().AllocBuffers(allocNum);
 			}
-
-			headArray.setZero();
 		}
 
 		size_t GetReceptiveFieldSize() const
@@ -533,15 +593,16 @@ namespace NeuralAudio
 
 		void Prewarm()
 		{
-			const float condition = 0;
+			condition.SetZero();
+			headArray.SetZero();
 
-			headArray.setZero();
+			auto conditionSpan = condition.Slice(1);
 
-			layerArrays[0].Prewarm(&condition, &condition, headArray);
+			layerArrays[0].Prewarm(conditionSpan, conditionSpan, headArray.Slice(1));
 
 			for (size_t i = 1; i < layerArrays.size(); i++)
 			{
-				layerArrays[i].Prewarm(layerArrays[i - 1].GetArrayOutputs().data(), &condition, layerArrays[i - 1].GetHeadOutputs());
+				layerArrays[i].Prewarm(layerArrays[i - 1].GetArrayOutputs(1), conditionSpan, layerArrays[i - 1].GetHeadOutputs(1));
 			}
 		}
 
@@ -549,16 +610,20 @@ namespace NeuralAudio
 		{
 			const size_t lastLayerArray = layerArrays.size() - 1;
 
-			headArray.leftCols(numFrames).setZero();
+			auto conditionSpan = condition.Slice(numFrames);
+			auto headArraySpan = headArray.Slice(numFrames);
 
-			layerArrays[0].Process(input, input, headArray, numFrames, lastLayerArray > 0);
+			std::copy(input, input + numFrames, conditionSpan.GetData());
+			headArraySpan.SetZero();
+
+			layerArrays[0].Process(conditionSpan, conditionSpan, headArraySpan, lastLayerArray > 0);
 
 			for (size_t i = 1; i < layerArrays.size(); i++)
 			{
-				layerArrays[i].Process(layerArrays[i - 1].GetArrayOutputs().data(), input, layerArrays[i - 1].GetHeadOutputs(), numFrames, i < lastLayerArray);
+				layerArrays[i].Process(layerArrays[i - 1].GetArrayOutputs(numFrames), conditionSpan, layerArrays[i - 1].GetHeadOutputs(numFrames), i < lastLayerArray);
 			}
 
-			const float* finalHeadArray = layerArrays[lastLayerArray].GetHeadOutputs().data();
+			const float* finalHeadArray = layerArrays[lastLayerArray].GetHeadOutputs(numFrames).GetDataConst();
 
 			for (size_t i = 0; i < numFrames; i++)
 			{
