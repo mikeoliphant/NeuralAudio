@@ -176,13 +176,17 @@ if(BUILD_NAMCORE)
 		../deps/NeuralAmpModelerCore/NAM/dsp.cpp
 		../deps/NeuralAmpModelerCore/NAM/container.cpp
 		../deps/NeuralAmpModelerCore/NAM/container.h
+		../deps/NeuralAmpModelerCore/NAM/nam_file.h
+		../deps/NeuralAmpModelerCore/NAM/nam_file.cpp
+		../deps/NeuralAmpModelerCore/NAM/wav.h
+		../deps/NeuralAmpModelerCore/NAM/wav.cpp
 		../deps/NeuralAmpModelerCore/NAM/wavenet/slimmable.cpp
 		../deps/NeuralAmpModelerCore/NAM/wavenet/detail.h
 		../deps/NeuralAmpModelerCore/NAM/wavenet/params.h
 		../deps/NeuralAmpModelerCore/NAM/wavenet/model.h
 		../deps/NeuralAmpModelerCore/NAM/wavenet/model.cpp
-		../deps/NeuralAmpModelerCore/NAM/wavenet/a2_fast.h
-		../deps/NeuralAmpModelerCore/NAM/wavenet/a2_fast.cpp)
+		../deps/NeuralAmpModelerCore/NAM/standard/a2/model.h
+		../deps/NeuralAmpModelerCore/NAM/standard/a2/model.cpp)
 endif()
 
 add_library(NeuralAudio OBJECT ${SOURCES} ${NAM_SOURCES})
