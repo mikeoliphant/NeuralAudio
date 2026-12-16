@@ -24,14 +24,11 @@ namespace NeuralAudio
 	using DynamicBuffer = ChannelBufferAllocated<float>;
 	using DynamicSpan = ChannelRowSpan<float, DynamicChannels>;
 
-	// The weights of a convolution with any number of channels and any kernel size.
-	//
-	// The output channels are split into panels of up to 8 rows. Each panel's weights are stored contiguously, zero-padded
-	// to a SIMD-friendly width, for use with TiledConvolution.
+	// The weights of a convolution with any number of channels and any kernel size. ConvolutionWeightsT is the static version.
 	class ConvolutionWeights
 	{
 	private:
-		static constexpr size_t MaxPanelRows = 8;
+		using Panels = ConvolutionPanels<8>;
 
 		size_t inChannels;
 		size_t outChannels;
@@ -42,22 +39,10 @@ namespace NeuralAudio
 		DynamicBuffer panelWeights;		// For each panel: [kernel][in channel][panel width]
 		DynamicBuffer panelBias;		// For each panel: [panel width]. Zero if there is no bias
 
-		static constexpr size_t GetPanelWidth(size_t numRows)
-		{
-			return (numRows > 4) ? 8 : ((numRows > 2) ? 4 : numRows);
-		}
-
-		static size_t GetPaddedRows(size_t numRows)
-		{
-			const size_t lastPanelRows = numRows % MaxPanelRows;
-
-			return (numRows - lastPanelRows) + GetPanelWidth(lastPanelRows);
-		}
-
 		template <size_t NumRows, EOutputInit Init>
 		void ProcessPanel(const float* input, float* output, const float* weights, const float* bias, const size_t numFrames) const
 		{
-			constexpr size_t width = GetPanelWidth(NumRows);
+			constexpr size_t width = Panels::GetPanelWidth(NumRows);
 
 			const size_t kernelStride = inChannels * width;
 
@@ -71,10 +56,10 @@ namespace NeuralAudio
 			const float* weights = panelWeights.GetDataConst();
 			const float* bias = panelBias.GetDataConst();
 
-			for (size_t row = 0; row < outChannels; row += MaxPanelRows)
+			for (size_t row = 0; row < outChannels; row += Panels::MaxPanelRows)
 			{
-				const size_t numRows = std::min(MaxPanelRows, outChannels - row);
-				const size_t width = GetPanelWidth(numRows);
+				const size_t numRows = std::min(Panels::MaxPanelRows, outChannels - row);
+				const size_t width = Panels::GetPanelWidth(numRows);
 
 				switch (numRows)
 				{
@@ -100,7 +85,7 @@ namespace NeuralAudio
 			kernelSize(kernelSize),
 			doBias(doBias),
 			dilation(dilation),
-			paddedRows(GetPaddedRows(outChannels)),
+			paddedRows(Panels::GetPaddedRows(outChannels)),
 			panelWeights(1, paddedRows * inChannels * kernelSize),
 			panelBias(1, paddedRows)
 		{
@@ -118,19 +103,7 @@ namespace NeuralAudio
 
 		void SetWeights(std::vector<float>::iterator& inWeights)
 		{
-			// All panels before the last one have MaxPanelRows rows, so a panel's offset only depends on its first row
-			for (size_t i = 0; i < outChannels; i++)
-			{
-				const size_t panelRow = i % MaxPanelRows;
-				const size_t panelStart = i - panelRow;
-				const size_t width = GetPanelWidth(std::min(MaxPanelRows, outChannels - panelStart));
-
-				float* weights = panelWeights.GetData(panelStart * inChannels * kernelSize);
-
-				for (size_t j = 0; j < inChannels; j++)
-					for (size_t k = 0; k < kernelSize; k++)
-						weights[(((k * inChannels) + j) * width) + panelRow] = *(inWeights++);
-			}
+			Panels::SetWeights(panelWeights.GetData(), inWeights, inChannels, outChannels, kernelSize);
 
 			if (doBias)
 			{

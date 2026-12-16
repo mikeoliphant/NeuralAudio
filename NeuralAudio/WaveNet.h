@@ -82,7 +82,67 @@ namespace NeuralAudio
 		}
 	};
 
-	struct Empty {};
+	// The weights of a convolution (or a dense layer, if the kernel size is 1). ConvolutionWeights is the dynamic version.
+	template <typename T, int InChannels, int OutChannels, int KernelSize, bool DoBias, int Dilation>
+	class ConvolutionWeightsT
+	{
+	private:
+		// 16 channels use one wide panel, with half the frames so that the accumulators still fit in the registers. Compared to
+		// two panels of 8, this is much faster with Clang and slightly slower with MSVC.
+		static constexpr size_t MaxPanelRows = ((OutChannels % 16) == 0) ? 16 : 8;
+		static constexpr size_t TileFrames = (MaxPanelRows == 16) ? (DefaultTileFrames / 2) : DefaultTileFrames;
+
+		using Panels = ConvolutionPanels<MaxPanelRows>;
+
+		static constexpr size_t PaddedRows = Panels::GetPaddedRows(OutChannels);
+
+		alignas(CHANNEL_BUFFER_ALIGN) std::array<T, PaddedRows * InChannels * KernelSize> weights{};
+		alignas(CHANNEL_BUFFER_ALIGN) std::array<T, PaddedRows> bias{};		// Zero if there is no bias
+
+		template <EOutputInit Init, size_t Row = 0>
+		inline void ProcessPanels(const T* input, T* output, const size_t numFrames) const
+		{
+			constexpr size_t NumRows = std::min(MaxPanelRows, OutChannels - Row);
+			constexpr size_t Width = Panels::GetPanelWidth(NumRows);
+
+			const T* panelWeights = weights.data() + (Row * InChannels * KernelSize);
+
+			TiledConvolution<NumRows, Width, Init>::template Process<TileFrames>(input, output + Row,
+				[panelWeights](size_t k) { return panelWeights + (k * InChannels * Width); }, bias.data() + Row,
+				ConstSize<InChannels>{}, ConstSize<OutChannels>{}, ConstSize<KernelSize>{}, Dilation, numFrames);
+
+			if constexpr ((Row + NumRows) < OutChannels)
+				ProcessPanels<Init, Row + NumRows>(input, output, numFrames);
+		}
+
+	public:
+		static constexpr size_t GetNumWeights()
+		{
+			return (OutChannels * InChannels * KernelSize) + (DoBias ? OutChannels : 0);
+		}
+
+		void SetWeights(std::vector<float>::iterator& inWeights)
+		{
+			Panels::SetWeights(weights.data(), inWeights, InChannels, OutChannels, KernelSize);
+
+			if constexpr (DoBias)
+			{
+				for (size_t i = 0; i < OutChannels; i++)
+					bias[i] = *(inWeights++);
+			}
+		}
+
+		// "input" must be preceded by (KernelSize - 1) * Dilation frames of history in its buffer
+		template <EOutputInit Init>
+		inline void Process(const ChannelRowSpan<T, InChannels>& input, const ChannelRowSpan<T, OutChannels>& output) const
+		{
+			static_assert((Init == EOutputInit::Colwise) || !DoBias, "The bias is only applied with EOutputInit::Colwise");
+
+			assert(input.GetNumCols() == output.GetNumCols());
+
+			ProcessPanels<Init>(input.GetDataConst(), output.GetData(), output.GetNumCols());
+		}
+	};
 
 	template <typename T, int InChannels, int OutChannels, int KernelSize, bool DoBias, int Dilation>
 	class Conv1DT
@@ -93,42 +153,12 @@ namespace NeuralAudio
 
 		size_t GetNumWeights()
 		{
-			return OutChannels * InChannels * KernelSize + (DoBias ? OutChannels : 0);
+			return weights.GetNumWeights();
 		}
 
 		void SetWeights(std::vector<float>::iterator& inWeights)
 		{
-			for (size_t i = 0; i < OutChannels; i++)
-				for (size_t j = 0; j < InChannels; j++)
-					for (size_t k = 0; k < KernelSize; k++)
-						weights[k](i, j) = *(inWeights++);
-
-			if constexpr (DoBias)
-			{
-				for (size_t i = 0; i < OutChannels; i++)
-					bias(i) = *(inWeights++);
-			}
-		}
-
-		std::array<ChannelBuffer<T, OutChannels, InChannels>, KernelSize>& GetWeights()
-		{
-			return weights;
-		}
-
-		// Avoid allocation for unused bias
-		using BiasType = typename std::conditional<DoBias,
-			Eigen::Vector<T, OutChannels>,
-			Empty>::type;
-
-		BiasType& GetBias()
-		{
-			return bias;
-		}
-
-		Conv1DT()
-		{
-			for (int k = 0; k < KernelSize; k++)
-				weightPtrs[k] = weights[k].GetData();
+			weights.SetWeights(inWeights);
 		}
 
 		auto GetInputBuffer(size_t numFrames)
@@ -138,74 +168,11 @@ namespace NeuralAudio
 
 		inline void Process(const ChannelRowSpan<T, OutChannels>& output)
 		{
-			const size_t numFrames = output.GetNumCols();
-			T* __restrict outputPtr = output.GetData();
-
-#if MULTIFRAME_8X8_CONVOLUTION != 0
-			if constexpr ((((InChannels == 8) && (OutChannels == 8)) || ((InChannels == 16) && (OutChannels == 16)) || ((InChannels == 4) && (OutChannels == 4)) || ((InChannels == 2) && (OutChannels == 2))) && DoBias)
-			{
-				constexpr size_t tileSize = (InChannels == 16) ? (MULTIFRAME_8X8_CONVOLUTION / 2) : MULTIFRAME_8X8_CONVOLUTION;
-
-				TiledConvolution<OutChannels, OutChannels, EOutputInit::Colwise>::template Process<tileSize>(channelBuffer.buffer.GetDataConst(channelBuffer.bufferStart), outputPtr,
-					[this](size_t k) { return weightPtrs[k]; }, bias.data(), ConstSize<InChannels>{}, ConstSize<OutChannels>{}, ConstSize<KernelSize>{}, Dilation, numFrames);
-			}
-			else
-#endif
-			{
-				const T* biasPtr = nullptr;
-				
-				if constexpr (DoBias)
-				{
-					biasPtr = bias.data();
-				}
-
-				for (size_t k = 0; k < KernelSize; k++)
-				{
-					const T* weightPtr = this->weights[k].GetDataConst();
-
-					const auto offset = Dilation * ((int)k + 1 - KernelSize);
-
-					if constexpr (DoBias && MatMul<T, InChannels, OutChannels>::HasKernel())
-					{
-						const T* inputPtr = channelBuffer.buffer.GetDataConst(channelBuffer.bufferStart + offset);
-
-						if (k == 0)	// Maybe move this out of loop?
-						{
-							if constexpr (DoBias)
-							{
-								MatMul<T, InChannels, OutChannels>::MultiplyInitColwise(inputPtr, outputPtr, weightPtr, biasPtr, numFrames);
-							}
-							else
-							{
-								MatMul<T, InChannels, OutChannels>::MultiplyInitZero(inputPtr, outputPtr, weightPtr, numFrames);
-							}
-						}
-						else
-						{
-							MatMul<T, InChannels, OutChannels>::MultiplyAccumlulate(inputPtr, outputPtr, weightPtr, numFrames);
-						}
-					}
-					else
-					{
-						const auto inBlock = channelBuffer.buffer.Slice(channelBuffer.bufferStart + offset, numFrames);
-
-						if (k == 0)
-							output.GetEigenMap().noalias() = weights[k].GetEigenMapConst() * inBlock.GetEigenMapConst();
-						else
-							output.GetEigenMap().noalias() += weights[k].GetEigenMapConst() * inBlock.GetEigenMapConst();
-					}
-				}
-
-				if constexpr (DoBias && !MatMul<T, InChannels, OutChannels>::HasKernel())
-					output.GetEigenMap().colwise() += bias;
-			}
+			weights.template Process<DoBias ? EOutputInit::Colwise : EOutputInit::Zero>(GetInputBuffer(output.GetNumCols()), output);
 		}
 
 	private:
-		alignas(CHANNEL_BUFFER_ALIGN) std::array<ChannelBuffer<T, OutChannels, InChannels>, KernelSize> weights;	// consider making this a contiguous block of data instead of block of ChannelBuffers
-		std::array<T *, KernelSize> weightPtrs;
-
-		BiasType bias;
+		ConvolutionWeightsT<T, InChannels, OutChannels, KernelSize, DoBias, Dilation> weights;
 	};
 
 	template <typename T, int InChannels, int OutChannels, bool DoBias>
@@ -214,97 +181,27 @@ namespace NeuralAudio
 	public:
 		size_t GetNumWeights()
 		{
-			return OutChannels * InChannels + (DoBias ? OutChannels : 0);
+			return weights.GetNumWeights();
 		}
 
 		void SetWeights(std::vector<float>::iterator& inWeights)
 		{
-			for (size_t i = 0; i < OutChannels; i++)
-				for (size_t j = 0; j < InChannels; j++)
-					weights(i, j) = *(inWeights++);
-
-			if constexpr (DoBias)
-			{
-				for (size_t i = 0; i < OutChannels; i++)
-					bias(i) = *(inWeights++);
-			}
-		}
-
-		ChannelBuffer<T, OutChannels, InChannels>& GetWeights()
-		{
-			return weights;
-		}
-
-		// Avoid allocation for unused bias
-		using BiasType = typename std::conditional<DoBias,
-			Eigen::Vector<T, OutChannels>,
-			Empty>::type;
-
-		BiasType& GetBias()
-		{
-			return bias;
+			weights.SetWeights(inWeights);
 		}
 
 		void Process(const ChannelRowSpan<T, InChannels>& input, const ChannelRowSpan<T, OutChannels>& output) const
 		{
-			size_t numFrames = output.GetNumCols();
-
-			if constexpr (MatMul<T, InChannels, OutChannels>::HasKernel())
-			{
-				if constexpr (DoBias)
-				{
-					MatMul<T, InChannels, OutChannels>::MultiplyInitColwise(input.GetDataConst(), output.GetData(), weights.GetDataConst(), bias.data(), numFrames);
-				}
-				else
-				{
-					MatMul<T, InChannels, OutChannels>::MultiplyInitZero(input.GetDataConst(), output.GetData(), weights.GetDataConst(), numFrames);
-				}
-			}
-			else
-			{
-				if constexpr (DoBias)
-				{
-					// The product straight into the output, then the bias: a sum
-					// around the product would evaluate it into a temporary (an
-					// allocation on the audio thread).
-					auto out = output.GetEigenMap();
-					out.noalias() = weights.GetEigenMapConst() * input.GetEigenMapConst();
-					out.colwise() += bias;
-				}
-				else
-				{
-					output.GetEigenMap().noalias() = weights.GetEigenMapConst() * input.GetEigenMapConst();
-				}
-			}
+			weights.template Process<DoBias ? EOutputInit::Colwise : EOutputInit::Zero>(input, output);
 		}
 
+		// Adds to the output. Only for layers without a bias.
 		void ProcessAcc(const ChannelRowSpan<T, InChannels>& input, const ChannelRowSpan<T, OutChannels>& output) const
 		{
-			size_t numFrames = output.GetNumCols();
-
-			if constexpr (!DoBias && MatMul<T, InChannels, OutChannels>::HasKernel())
-			{
-				MatMul<T, InChannels, OutChannels>::MultiplyAccumlulate(input.GetDataConst(), output.GetData(), weights.GetDataConst(), numFrames);
-			}
-			else
-			{
-				if constexpr (DoBias)
-				{
-					auto out = output.GetEigenMap();
-					out.noalias() += weights.GetEigenMapConst() * input.GetEigenMapConst();
-					out.colwise() += bias;
-				}
-				else
-				{
-					output.GetEigenMap().noalias() += weights.GetEigenMapConst() * input.GetEigenMapConst();
-				}
-			}
+			weights.template Process<EOutputInit::Accumulate>(input, output);
 		}
 
 	private:
-		ChannelBuffer<T, OutChannels, InChannels> weights;
-		
-		BiasType bias;
+		ConvolutionWeightsT<T, InChannels, OutChannels, 1, DoBias, 1> weights;
 	};
 
 	template <typename T, int ConditionSize, int Channels, int KernelSize, int Dilation, EActivationType Activation>

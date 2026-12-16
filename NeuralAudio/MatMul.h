@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <type_traits>
+#include <vector>
 #include <Eigen/Core>
 
 namespace NeuralAudio
@@ -126,9 +128,57 @@ namespace NeuralAudio
 
 #if defined(MULTIFRAME_8X8_CONVOLUTION) && (MULTIFRAME_8X8_CONVOLUTION > 0)
 	static constexpr size_t DefaultTileFrames = MULTIFRAME_8X8_CONVOLUTION;
+#elif defined(EIGEN_VECTORIZE_AVX)
+	static constexpr size_t DefaultTileFrames = 8;	// With fewer, the latency of the multiply-adds limits the speed
 #else
 	static constexpr size_t DefaultTileFrames = 4;
 #endif
+
+	// How the weights of a convolution are stored for TiledConvolution.
+	//
+	// The output channels are split into panels of up to MaxRows rows. Each panel's weights are stored contiguously, zero-padded
+	// to a SIMD-friendly width: [kernel][in channel][panel width].
+	template <size_t MaxRows>
+	struct ConvolutionPanels
+	{
+		static constexpr size_t MaxPanelRows = MaxRows;
+
+		static constexpr size_t GetPanelWidth(size_t numRows)
+		{
+			size_t width = 1;
+
+			while (width < numRows)
+				width *= 2;
+
+			return width;
+		}
+
+		static constexpr size_t GetPaddedRows(size_t numRows)
+		{
+			const size_t lastPanelRows = numRows % MaxRows;
+
+			return (numRows - lastPanelRows) + ((lastPanelRows > 0) ? GetPanelWidth(lastPanelRows) : 0);
+		}
+
+		// Read weights in model file order: [out channel][in channel][kernel]
+		template <typename T>
+		static void SetWeights(T* panelWeights, std::vector<float>::iterator& inWeights, size_t inChannels, size_t outChannels, size_t kernelSize)
+		{
+			// All panels before the last one have MaxRows rows, so a panel's offset only depends on its first row
+			for (size_t i = 0; i < outChannels; i++)
+			{
+				const size_t panelRow = i % MaxRows;
+				const size_t panelStart = i - panelRow;
+				const size_t width = GetPanelWidth(std::min(MaxRows, outChannels - panelStart));
+
+				T* weights = panelWeights + (panelStart * inChannels * kernelSize);
+
+				for (size_t j = 0; j < inChannels; j++)
+					for (size_t k = 0; k < kernelSize; k++)
+						weights[(((k * inChannels) + j) * width) + panelRow] = *(inWeights++);
+			}
+		}
+	};
 
 	template <typename T, int InChannels, int OutChannels>
 	struct MatMul
