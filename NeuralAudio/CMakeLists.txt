@@ -195,7 +195,7 @@ target_include_directories(NeuralAudio PUBLIC ..)
 target_include_directories(NeuralAudio SYSTEM PRIVATE ../deps/NeuralAmpModelerCore)
 target_include_directories(NeuralAudio SYSTEM PRIVATE ../deps/RTNeural)
 target_include_directories(NeuralAudio SYSTEM PRIVATE ../deps/math_approx)
-target_include_directories(NeuralAudio SYSTEM PRIVATE ../deps/RTNeural/modules/Eigen)
+target_include_directories(NeuralAudio SYSTEM PUBLIC ../deps/eigen)
 
 # Not SYSTEM, since that would make the compiler prefer the older copy of json that RTNeural adds to the include path
 target_include_directories(NeuralAudio PUBLIC ../deps/json)
@@ -210,6 +210,15 @@ if(BUILD_RTNEURAL)
 
 	# RTNeural includes its own copy of json by relative path. Including ours first makes it use that instead.
 	target_precompile_headers(RTNeural PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../deps/json/json.hpp)
+
+	# Replace RTNeural's own copy of Eigen with ours, so that everything is built with the same version
+	foreach(INCLUDE_PROPERTY INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES)
+		get_target_property(RTNEURAL_INCLUDES RTNeural ${INCLUDE_PROPERTY})
+		list(FILTER RTNEURAL_INCLUDES EXCLUDE REGEX "modules/Eigen")
+		set_target_properties(RTNeural PROPERTIES ${INCLUDE_PROPERTY} "${RTNEURAL_INCLUDES}")
+	endforeach()
+
+	target_include_directories(RTNeural SYSTEM PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../deps/eigen)
 endif()
 add_subdirectory(../deps/math_approx math_approx)
 target_link_libraries(NeuralAudio LINK_PUBLIC math_approx)
