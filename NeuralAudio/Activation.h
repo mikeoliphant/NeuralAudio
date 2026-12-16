@@ -104,13 +104,10 @@ namespace NeuralAudio
 		template<int Channels>
 		static void LeakyReLU(ChannelRowSpan<T, Channels> channelBuffer)
 		{
-			T* data = channelBuffer.GetData();
-			size_t size = channelBuffer.GetSize();
+			auto map = channelBuffer.GetEigenMap();
 
-			for (size_t pos = 0; pos < size; pos++)
-			{
-				data[pos] = LeakyReLU(data[pos]);
-			}
+			// The same as LeakyReLU(x), but vectorized by all compilers (Clang doesn't vectorize a loop)
+			map = map.cwiseMax(map * TCONST(0.01));
 		}
 
 		static inline T LeakyReLU(T x, T negativeSlope)
@@ -145,7 +142,7 @@ namespace NeuralAudio
 		{
 			auto map = channelBuffer.GetEigenMap();
 
-			map = (map.array() < TCONST(0.0)).select(map.array() * TCONST(0.01), map.array());
+			map = map.cwiseMax(map * TCONST(0.01));
 		}
 
 		static inline T LeakyReLU(T x)
