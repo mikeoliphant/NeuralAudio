@@ -15,7 +15,7 @@ NeuralAudio currently supports the following model types:
 - [Neural Amp Modeler](https://github.com/sdatkinson/neural-amp-modeler) (NAM) WaveNet and LSTM models, A1 and A2 support
 - [RTNeural](https://github.com/jatinchowdhury18/RTNeural) keras models (LSTM, GRU)
 
-For WaveNet, the internal implementation supports optimized static implementations the official NAM A1 and A2 network architectures:  A1 "Standard", "Lite", "Feather", "Nano" and A2 "Lite" and "Full".
+For WaveNet, the internal implementation supports optimized static implementations the official NAM A1 and A2 network architectures:  A1 "Standard", "Lite", "Feather", "Nano" and A2 "Lite" and "Full" (with LeakyReLU, or Tanh/Fasttanh for every layer).
 
 For LSTM, the internal implementation supports optimized static models architectures for 1x8, 1x12, 1x16, 1x24, 2x8, 2x12, and 2x16 models.
 

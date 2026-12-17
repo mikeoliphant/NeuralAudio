@@ -218,14 +218,17 @@ namespace NeuralAudio
 		return activation.is_object() && (activation.value("type", "") == "LeakyReLU") && ApproxEqual(activation.value("negative_slope", 0.01f), 0.01f);
 	}
 
-	bool IsInternalActivation(const nlohmann::json& activation)
+	// "Tanh" and "Fasttanh" are both run as WAVENET_MATH's Tanh
+	bool IsInternalTanh(const nlohmann::json& activation)
 	{
-		if (IsInternalLeakyReLU(activation))
-			return true;
-
 		const std::string type = activation.is_object() ? activation.value("type", "") : (activation.is_string() ? activation.get<std::string>() : "");
 
 		return (type == "Tanh") || (type == "Fasttanh");
+	}
+
+	bool IsInternalActivation(const nlohmann::json& activation)
+	{
+		return IsInternalLeakyReLU(activation) || IsInternalTanh(activation);
 	}
 
 	bool IsGated(const nlohmann::json& layerConfig)
@@ -369,7 +372,10 @@ namespace NeuralAudio
 		if (!CheckIntegerSequence(layerConfig.at("dilations"), a2Dilations))
 			return false;
 
-		if (!AllActivations(layerConfig.at("activation"), IsInternalLeakyReLU))
+		// The static models use the same activation for every layer
+		const auto& activation = layerConfig.at("activation");
+
+		if (!AllActivations(activation, IsInternalLeakyReLU) && !AllActivations(activation, IsInternalTanh))
 			return false;
 
 		if (!HasNonNull(layerConfig, "head"))
@@ -379,6 +385,18 @@ namespace NeuralAudio
 
 		return (head.value("kernel_size", 16) == 16) && (head.value("head_dilation", 1) == 1) && head.value("bias", true);
 	}
+
+#ifdef BUILD_STATIC_INTERNAL_NAMA2
+	// The activation is a template parameter because choosing it at run time was measurably slower (1.5-2.5% with 16 sample blocks)
+	template <int NumChannels>
+	static InternalModel* CreateStaticA2Model(EActivationType activation)
+	{
+		if (activation == EActivationType::Tanh)
+			return new InternalWaveNetModelT<A2WaveNetModelT<NumChannels, EActivationType::Tanh>>();
+
+		return new InternalWaveNetModelT<A2WaveNetModelT<NumChannels, EActivationType::LeakyReLU>>();
+	}
+#endif
 
 	NeuralModel* NeuralModelLoader::CreateFromFile(const std::filesystem::path& modelPath, bool doPrewarm)
 	{
@@ -477,30 +495,14 @@ namespace NeuralAudio
 
 						if (NAMIsA2Standard(modelJson))
 						{
-							if (layerConfig.at("channels") == 3)
-							{
-								auto model = new InternalWaveNetModelT<NeuralAudio::WaveNetModelT<float, NeuralAudio::WaveNetLayerArrayT<float, 1, 1, 1, 16, 1, 3, A2KernelSizes, A2Dilations, true, EActivationType::LeakyReLU>>>();
+							const EActivationType activation = AllActivations(layerConfig.at("activation"), IsInternalTanh) ? EActivationType::Tanh : EActivationType::LeakyReLU;
 
-								if (model != nullptr)
-								{
-									model->SetModelLoader(this);
-									model->LoadFromNAMJson(modelJson);
+							InternalModel* model = (layerConfig.at("channels") == 3) ? CreateStaticA2Model<3>(activation) : CreateStaticA2Model<8>(activation);
 
-									newModel = model;
-								}
-							}
-							else if (layerConfig.at("channels") == 8)
-							{
-								auto model = new InternalWaveNetModelT <NeuralAudio::WaveNetModelT<float, NeuralAudio::WaveNetLayerArrayT<float, 1, 1, 1, 16, 1, 8, A2KernelSizes, A2Dilations, true, EActivationType::LeakyReLU>>>();
+							model->SetModelLoader(this);
+							model->LoadFromNAMJson(modelJson);
 
-								if (model != nullptr)
-								{
-									model->SetModelLoader(this);
-									model->LoadFromNAMJson(modelJson);
-
-									newModel = model;
-								}
-							}
+							newModel = model;
 						}
 #endif
 					}

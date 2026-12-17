@@ -19,6 +19,9 @@ namespace NeuralAudio
 	using A2KernelSizes = NeuralAudio::KernelSizes<6, 6, 6, 6, 6, 6, 6, 6,	6, 6, 6, 6,	6, 6, 15, 15, 6, 6,	6, 6, 6, 6,	6>;
 	using A2Dilations = NeuralAudio::Dilations<1, 3, 7, 17, 41, 101, 239, 1, 3, 7, 17, 41, 101, 239, 1, 13, 1, 3, 7, 17, 41, 101, 239>;
 
+	template <int NumChannels, EActivationType Activation>
+	using A2WaveNetModelT = NeuralAudio::WaveNetModelT<float, NeuralAudio::WaveNetLayerArrayT<float, 1, 1, 1, 16, 1, NumChannels, A2KernelSizes, A2Dilations, true, Activation>>;
+
 	class InternalModel : public NeuralModelImpl
 	{
 	public:
