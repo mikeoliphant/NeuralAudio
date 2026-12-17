@@ -15,3 +15,6 @@
 [submodule "Utils/deps/argparse"]
 	path = Utils/deps/argparse
 	url = https://github.com/p-ranav/argparse
+[submodule "deps/AudioDsp"]
+	path = deps/AudioDsp
+	url = https://github.com/mikeoliphant/AudioDsp
