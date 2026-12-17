@@ -12,6 +12,7 @@
 #include "RTNeuralModel.h"
 #endif
 #include "InternalModel.h"
+#include "LinearModel.h"
 #include "CompositeModel.h"
 #include "SequentialModel.h"
 
@@ -98,7 +99,7 @@ namespace NeuralAudio
 	{
 		std::string arch = modelJson.at("architecture");
 
-		if (arch != "WaveNet")
+		if ((arch != "WaveNet") && (arch != "Linear"))
 			return;
 
 		int modelSampleRate = 48000;
@@ -117,6 +118,13 @@ namespace NeuralAudio
 		int oversampleFactor = externalSampleRate / modelSampleRate;
 
 		auto& config = modelJson.at("config");
+
+		if (arch == "Linear")
+		{
+			config["dilation"] = oversampleFactor;
+
+			return;
+		}
 
 		for (auto& layer : config.at("layers"))
 		{
@@ -418,6 +426,15 @@ namespace NeuralAudio
 
 				model->SetModelLoader(this);
 				model->LoadFromJson(modelJson);
+
+				newModel = model.release();
+			}
+			else if (arch == "Linear")
+			{
+				auto model = std::make_unique<LinearModel>();
+
+				model->SetModelLoader(this);
+				model->LoadFromNAMJson(modelJson);
 
 				newModel = model.release();
 			}

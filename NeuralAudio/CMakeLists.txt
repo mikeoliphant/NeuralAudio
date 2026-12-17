@@ -155,6 +155,7 @@ set(SOURCES
 	LSTM.h
 	LSTMDynamic.h
 	InternalModel.h
+	LinearModel.h
 	CompositeModel.h
 	SequentialModel.h
 	TemplateHelper.h)
@@ -224,6 +225,13 @@ if(BUILD_RTNEURAL)
 endif()
 add_subdirectory(../deps/math_approx math_approx)
 target_link_libraries(NeuralAudio LINK_PUBLIC math_approx)
+
+# Convolution, for Linear models. Public, so that projects using NeuralAudio can use AudioDsp too. Skipped if the including
+# project has already added it.
+if(NOT TARGET AudioDsp)
+	add_subdirectory(../deps/AudioDsp AudioDsp)
+endif()
+target_link_libraries(NeuralAudio LINK_PUBLIC AudioDsp)
 
 source_group(NeuralAudio FILES ${SOURCES})
 source_group(NAM FILES ${NAM_SOURCES})
