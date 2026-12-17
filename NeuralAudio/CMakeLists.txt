@@ -156,6 +156,7 @@ set(SOURCES
 	LSTMDynamic.h
 	InternalModel.h
 	CompositeModel.h
+	SequentialModel.h
 	TemplateHelper.h)
 
 if(BUILD_NAMCORE)

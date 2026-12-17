@@ -13,6 +13,7 @@
 #endif
 #include "InternalModel.h"
 #include "CompositeModel.h"
+#include "SequentialModel.h"
 
 namespace NeuralAudio
 {
@@ -411,7 +412,15 @@ namespace NeuralAudio
 
 				newModel = model;
 			}
+			else if (arch == "Sequential")	// A chain of models, each loaded according to its own architecture
+			{
+				auto model = std::make_unique<SequentialModel>();
 
+				model->SetModelLoader(this);
+				model->LoadFromJson(modelJson);
+
+				newModel = model.release();
+			}
 
 			const bool isA2 = (newModel == nullptr) && NAMIsA2(modelJson.at("version"));
 

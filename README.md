@@ -23,6 +23,8 @@ NAM files with WaveNet and LSTM architectures not supported statically will fall
 
 For A2, the dynamic WaveNet supports any number of layer arrays, channels, kernel sizes, dilations and head sizes, with Tanh or LeakyReLU (0.01 slope) activations. A2 models that use other features (such as gating, FiLM, bottlenecks or other activations) use the NAM Core implementation, and consequently require building with NAM Core enabled.
 
+NAM "Sequential" models (a chain of models, each processing the output of the previous one) are supported as long as each model in the chain is.
+
 All keras models not supported internally will fall back to the RTNeural implementation.
 
 # API overview
