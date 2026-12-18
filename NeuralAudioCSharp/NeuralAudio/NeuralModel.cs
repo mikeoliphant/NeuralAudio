@@ -1,8 +1,14 @@
 ﻿using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace NeuralAudio
 {
+    public static class NeuralAudioLibrary
+    {
+        public static string Version { get { return Marshal.PtrToStringAnsi(NativeApi.GetNeuralAudioVersion()); } }
+    }
+
     public enum EModelLoadMode
     {
         Internal,

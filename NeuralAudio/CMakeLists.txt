@@ -194,6 +194,9 @@ endif()
 
 add_library(NeuralAudio OBJECT ${SOURCES} ${NAM_SOURCES})
 
+# From project() in the top-level CMakeLists.txt. Not CMAKE_PROJECT_VERSION, which is the including project's version.
+target_compile_definitions(NeuralAudio PRIVATE NEURALAUDIO_VERSION="${NeuralAudio_VERSION}")
+
 target_include_directories(NeuralAudio PUBLIC ..)
 target_include_directories(NeuralAudio SYSTEM PRIVATE ../deps/NeuralAmpModelerCore)
 target_include_directories(NeuralAudio SYSTEM PRIVATE ../deps/RTNeural)
@@ -205,10 +208,14 @@ target_include_directories(NeuralAudio PUBLIC ../deps/json)
 
 set_property(TARGET NeuralAudio PROPERTY POSITION_INDEPENDENT_CODE ON)
 
-set(CMAKE_WARN_DEPRECATED OFF CACHE BOOL "" FORCE)
-
 if(BUILD_RTNEURAL)
+	# RTNeural asks for CMake 3.5, which CMake 3.31+ warns about. Treat it as 3.10 for RTNeural only (CMake 4.0+).
+	set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+
 	add_subdirectory(../deps/RTNeural RTNeural)
+
+	unset(CMAKE_POLICY_VERSION_MINIMUM)
+
 	target_link_libraries(NeuralAudio LINK_PUBLIC RTNeural)
 
 	# RTNeural includes its own copy of json by relative path. Including ours first makes it use that instead.

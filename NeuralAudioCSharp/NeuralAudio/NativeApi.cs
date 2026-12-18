@@ -8,6 +8,10 @@ namespace NeuralAudio
     {
         public const string NEURAL_AUDIO_LIB_NAME = "NeuralAudioCAPI";
 
+        // Returns a pointer to a static string: IntPtr, so that the marshaller doesn't try to free it
+        [DllImport(NEURAL_AUDIO_LIB_NAME)]
+        public static extern IntPtr GetNeuralAudioVersion();
+
         [DllImport(NEURAL_AUDIO_LIB_NAME)]
         public static extern IntPtr CreateLoader();
 

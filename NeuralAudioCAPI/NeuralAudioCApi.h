@@ -15,6 +15,8 @@ extern "C" {
 struct NeuralModel;
 struct NeuralModelLoader;
 
+NA_EXTERN const char* GetNeuralAudioVersion();
+
 NA_EXTERN NeuralModelLoader* CreateLoader();
 
 NA_EXTERN void DeleteLoader(NeuralModelLoader* loader);

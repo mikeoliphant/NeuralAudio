@@ -1,6 +1,7 @@
 ﻿cmake_minimum_required(VERSION 3.10)
 
-project(NeuralAudio VERSION 0.1.3)
+# The NeuralAudio version. NeuralAudio::GetVersion() reports it.
+project(NeuralAudio VERSION 0.2.0)
 
 add_subdirectory(NeuralAudio)
 add_subdirectory(NeuralAudioCAPI)

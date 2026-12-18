@@ -268,7 +268,7 @@ int RunDefaultTests(NeuralModelLoader& loader, int blockSize)
 
 int main(int argc, char* argv[])
 {
-	argparse::ArgumentParser program("ModelTest", "1.0.0");
+	argparse::ArgumentParser program("ModelTest", NeuralAudio::GetVersion());
 
 	program.add_argument("model_file")
 		.default_value("")
@@ -297,6 +297,8 @@ int main(int argc, char* argv[])
         std::cerr << program;
         return 1;
     }
+
+	std::cout << "NeuralAudio " << NeuralAudio::GetVersion() << std::endl;
 
 	std::cout << std::endl;
 
