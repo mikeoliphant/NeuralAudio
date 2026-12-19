@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2025 Mike Oliphant <oliphant@nostatic.org>
+# SPDX-License-Identifier: MIT
+
 set(CMAKE_CXX_STANDARD 20)
 
 set(SOURCES NeuralAudioCApi.h NeuralAudioCApi.cpp)

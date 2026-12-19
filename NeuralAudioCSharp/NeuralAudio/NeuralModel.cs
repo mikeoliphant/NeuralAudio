@@ -1,4 +1,7 @@
-﻿using System;
+﻿// SPDX-FileCopyrightText: 2025 Mike Oliphant <oliphant@nostatic.org>
+// SPDX-License-Identifier: MIT
+
+using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 

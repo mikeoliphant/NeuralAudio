@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Mike Oliphant <oliphant@nostatic.org>
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 // Based on WaveNet model structure from https://github.com/sdatkinson/NeuralAmpModelerCore

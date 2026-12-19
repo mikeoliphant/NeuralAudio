@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Mike Oliphant <oliphant@nostatic.org>
+# SPDX-License-Identifier: MIT
+
+# Licensing for the files that don't carry an SPDX header of their own (https://reuse.software). Every other file has
+# one: add it to new files. Submodules (deps/, Utils/deps/) have their own.
+version = 1
+
+[[annotations]]
+path = [".gitmodules", "CREDITS.md", "README.md", "build/.gitignore"]
+SPDX-FileCopyrightText = "2024 Mike Oliphant <oliphant@nostatic.org>"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = [".gitignore", "NeuralAudioCSharp/NeuralAudio/NeuralAudio.csproj", "NeuralAudioCSharp/NeuralAudioCSharp.sln", "NeuralAudioCSharp/NeuralAudioTest/NeuralAudioTest.csproj", "Utils/Models/README.md"]
+SPDX-FileCopyrightText = "2025 Mike Oliphant <oliphant@nostatic.org>"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["THIRD-PARTY-NOTICES.txt", "Utils/README.md"]
+SPDX-FileCopyrightText = "2026 Mike Oliphant <oliphant@nostatic.org>"
+SPDX-License-Identifier = "MIT"
+
+# The test models (see Utils/Models/README.md)
+[[annotations]]
+path = ["Utils/Models/BossLSTM-1x16.nam", "Utils/Models/BossWN-feather.nam", "Utils/Models/BossWN-standard.nam"]
+SPDX-FileCopyrightText = "2024 Mike Oliphant <oliphant@nostatic.org>"
+SPDX-License-Identifier = "CC-BY-NC-ND-4.0"
+
+[[annotations]]
+path = ["Utils/Models/BossLSTM-2x8.nam", "Utils/Models/BossWN-nano.nam"]
+SPDX-FileCopyrightText = "2025 Mike Oliphant <oliphant@nostatic.org>"
+SPDX-License-Identifier = "CC-BY-NC-ND-4.0"
+
+[[annotations]]
+path = ["Utils/Models/BossWN-a2.nam"]
+SPDX-FileCopyrightText = "2026 Mike Oliphant <oliphant@nostatic.org>"
+SPDX-License-Identifier = "CC-BY-NC-ND-4.0"
+
+[[annotations]]
+path = ["Utils/Models/tw40_blues_deluxe_deerinkstudios.json"]
+SPDX-FileCopyrightText = "Deer Ink Studios"
+SPDX-License-Identifier = "CC-BY-NC-ND-4.0"

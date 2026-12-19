@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2025 Mike Oliphant <oliphant@nostatic.org>
+// SPDX-License-Identifier: MIT
+
 #ifdef BUILD_STATIC_RTNEURAL
 
 #include <list>

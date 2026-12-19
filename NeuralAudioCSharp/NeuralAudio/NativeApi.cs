@@ -1,4 +1,7 @@
-﻿using Microsoft.VisualBasic;
+﻿// SPDX-FileCopyrightText: 2025 Mike Oliphant <oliphant@nostatic.org>
+// SPDX-License-Identifier: MIT
+
+using Microsoft.VisualBasic;
 using System;
 using System.Runtime.InteropServices;
 

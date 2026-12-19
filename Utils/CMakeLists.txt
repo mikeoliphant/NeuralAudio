@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2024 Mike Oliphant <oliphant@nostatic.org>
+# SPDX-License-Identifier: MIT
+
 function(create_util util_name)
     message(STATUS "Configuring util: ${util_name}")
     add_executable(${util_name} ${util_name}.cpp)

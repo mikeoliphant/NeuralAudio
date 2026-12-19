@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2024 Mike Oliphant <oliphant@nostatic.org>
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 #ifdef BUILD_RTNEURAL

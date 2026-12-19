@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2024 Mike Oliphant <oliphant@nostatic.org>
+# SPDX-License-Identifier: MIT
 
 create_util(ModelTest)
 

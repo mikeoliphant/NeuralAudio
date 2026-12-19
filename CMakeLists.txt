@@ -1,4 +1,7 @@
-﻿cmake_minimum_required(VERSION 3.10)
+﻿# SPDX-FileCopyrightText: 2024 Mike Oliphant <oliphant@nostatic.org>
+# SPDX-License-Identifier: MIT
+
+cmake_minimum_required(VERSION 3.10)
 
 # The NeuralAudio version. NeuralAudio::GetVersion() reports it.
 project(NeuralAudio VERSION 0.2.0)
