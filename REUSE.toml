@@ -5,6 +5,13 @@
 # one: add it to new files. Submodules (deps/, Utils/deps/) have their own.
 version = 1
 
+# Non-code files without a header of their own, wherever they are. Listed first: a later, exact entry overrides it
+# (the last match wins), so the entries below keep the year each existing file was created.
+[[annotations]]
+path = ["**/.gitignore", "**/.gitmodules", "**/*.md", "**/README*", "**/*.csproj", "**/*.sln", "**/*.slnx"]
+SPDX-FileCopyrightText = "Mike Oliphant <oliphant@nostatic.org>"
+SPDX-License-Identifier = "MIT"
+
 [[annotations]]
 path = [".gitmodules", "CREDITS.md", "README.md", "build/.gitignore"]
 SPDX-FileCopyrightText = "2024 Mike Oliphant <oliphant@nostatic.org>"
