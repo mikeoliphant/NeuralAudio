@@ -226,6 +226,11 @@ namespace NeuralAudio
 				this->externalSampleRate = sampleRate;
 			}
 
+			int GetExternalSampleRate()
+			{
+				return externalSampleRate;
+			}
+
 		protected:
 			EModelLoadMode lstmLoadMode = EModelLoadMode::Internal;
 			EModelLoadMode wavenetLoadMode = EModelLoadMode::Internal;

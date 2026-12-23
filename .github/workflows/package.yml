@@ -1,0 +1,248 @@
+# SPDX-FileCopyrightText: 2026 Mike Oliphant <oliphant@nostatic.org>
+# SPDX-License-Identifier: MIT
+
+# Builds the NuGet package (NeuralAudioCSharp): by hand, to try it without a release, or called by the Release workflow.
+# The C API is built and tested on every platform, packed with the C# wrapper, and the package is then tried on every
+# platform as a project that uses it would.
+#
+# The artifact, nuget-package, has the package and its symbols. The version is the one in CMakeLists.txt.
+name: Package
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  # Linux is built on Ubuntu 22.04 on purpose: the libraries need the glibc they are built with, or newer (2.35). The
+  # oldest macOS is set by CMake.
+  native:
+    name: Native (${{ matrix.rid }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-latest
+            libs: NeuralAudioCAPI.dll NeuralAudioCAPI-avx2.dll
+          - rid: linux-x64
+            os: ubuntu-22.04
+            libs: libNeuralAudioCAPI.so libNeuralAudioCAPI-avx2.so
+          - rid: linux-arm64
+            os: ubuntu-22.04-arm
+            libs: libNeuralAudioCAPI.so
+          - rid: osx-arm64
+            os: macos-15
+            libs: libNeuralAudioCAPI.dylib
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      RID: ${{ matrix.rid }}
+      LIBS: ${{ matrix.libs }}
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: recursive
+
+    - name: Setup Clang
+      if: runner.os == 'Linux'
+      uses: egor-tensin/setup-clang@v2
+      with:
+        version: '22'
+
+    - name: Build
+      # MULTIFRAME_8X8_CONVOLUTION=0 lets the baseline and the AVX2 build each use what suits it
+      run: |
+        options="-DCMAKE_BUILD_TYPE=Release -DBUILD_INTERNAL_STATIC_LSTM=ON -DMULTIFRAME_8X8_CONVOLUTION=0"
+        if [ "$RUNNER_OS" = "Windows" ]; then options="$options -A x64 -T ClangCL"; fi
+        if [ "$RUNNER_OS" = "Linux" ]; then export CC=clang CXX=clang++; fi
+
+        cmake -S . -B build $options
+        cmake --build build --config Release --parallel 4
+
+    - name: Stage
+      run: |
+        dir=build/NeuralAudioCAPI
+        if [ -d $dir/Release ]; then dir=$dir/Release; fi
+
+        mkdir -p "stage/$RID/native"
+        for f in $LIBS; do cp "$dir/$f" "stage/$RID/native/"; done
+
+    - name: Linux binary check
+      if: runner.os == 'Linux'
+      # Only the C API is exported, the C++ runtime is linked in, and glibc 2.35 is enough
+      run: |
+        expected=$(grep -c '^NA_EXTERN ' NeuralAudioCAPI/NeuralAudioCApi.h)
+        cd "stage/$RID/native"
+        for f in $LIBS; do
+          exports=$(nm -D --defined-only "$f" | wc -l)
+          if [ "$exports" != "$expected" ]; then echo "$f exports $exports symbols, not $expected"; exit 1; fi
+
+          if objdump -p "$f" | grep -E 'NEEDED.*(libstdc\+\+|libgcc_s)'; then echo "$f: dynamic C++ runtime"; exit 1; fi
+
+          max=$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          if [ "$(printf '%s\n' "$max" 2.35 | sort -V | tail -1)" != "2.35" ]; then echo "$f needs glibc $max (> 2.35)"; exit 1; fi
+
+          echo "$f: ok ($exports exports, glibc $max)"
+        done
+
+    - name: Windows binary check
+      if: runner.os == 'Windows'
+      # The libraries load without the Visual C++ redistributable
+      run: |
+        dumpbin=$(find "/c/Program Files/Microsoft Visual Studio" -name dumpbin.exe -path '*Hostx64/x64/*' | head -1)
+        cd "stage/$RID/native"
+        for f in $LIBS; do
+          deps=$("$dumpbin" -nologo -dependents "$f" | tr -d '\r' | grep -E '^ +[^ ]+\.dll$' | tr -d ' ' || true)
+          if echo "$deps" | grep -iE 'vcruntime|msvcp|ucrtbase|api-ms-win-crt'; then echo "$f needs the C++ runtime"; exit 1; fi
+          echo "$f: ok (depends on $(echo $deps))"
+        done
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 10.0.x
+
+    - name: Test
+      # With the build the CPU calls for, and with the baseline one
+      run: |
+        dotnet build NeuralAudioCSharp/NeuralAudioTest -c Release -o test
+
+        dotnet test/NeuralAudioTest.dll
+        NEURALAUDIO_FORCE_BASELINE=1 dotnet test/NeuralAudioTest.dll
+
+    - name: Upload
+      uses: actions/upload-artifact@v7
+      with:
+        name: native-${{ matrix.rid }}
+        path: stage/
+        if-no-files-found: error
+
+  pack:
+    name: Pack
+    needs: native
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 10.0.x
+
+    - name: Download the native libraries
+      uses: actions/download-artifact@v8
+      with:
+        pattern: native-*
+        path: NeuralAudioCSharp/NeuralAudio/bin/runtimes
+        merge-multiple: true
+
+    - name: Pack
+      run: dotnet pack NeuralAudioCSharp/NeuralAudio -c Release -o packages
+
+    - name: The package has every platform
+      run: |
+        listing=$(unzip -l packages/NeuralAudio.*[0-9].nupkg)
+        for f in lib/net8.0/NeuralAudio.dll lib/net8.0/NeuralAudio.xml README.md LICENSE THIRD-PARTY-NOTICES.txt \
+                 runtimes/win-x64/native/NeuralAudioCAPI.dll runtimes/win-x64/native/NeuralAudioCAPI-avx2.dll \
+                 runtimes/linux-x64/native/libNeuralAudioCAPI.so runtimes/linux-x64/native/libNeuralAudioCAPI-avx2.so \
+                 runtimes/linux-arm64/native/libNeuralAudioCAPI.so \
+                 runtimes/osx-arm64/native/libNeuralAudioCAPI.dylib; do
+          echo "$listing" | grep -q " $f$" || { echo "missing $f"; echo "$listing"; exit 1; }
+        done
+
+    - name: Upload
+      uses: actions/upload-artifact@v7
+      with:
+        name: nuget-package
+        path: packages/
+        if-no-files-found: error
+
+  # The test program again, with the package instead of the project
+  try:
+    name: Try the package (${{ matrix.rid }})
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-latest
+          - rid: linux-x64
+            os: ubuntu-22.04
+          - rid: linux-arm64
+            os: ubuntu-22.04-arm
+          - rid: osx-arm64
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    # For the test program and the models only: in src/, so that the project made below isn't in the repository
+    - uses: actions/checkout@v7
+      with:
+        path: src
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: 10.0.x
+
+    - name: Download the package
+      uses: actions/download-artifact@v8
+      with:
+        name: nuget-package
+        path: packages
+
+    - name: Try it
+      run: |
+        version=$(ls packages/NeuralAudio.*.snupkg | sed 's:.*/NeuralAudio\.\(.*\)\.snupkg:\1:')
+
+        mkdir try
+        cd try
+        cp ../src/NeuralAudioCSharp/NeuralAudioTest/Program.cs .
+
+        cat > Try.csproj <<END
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <OutputType>Exe</OutputType>
+            <TargetFramework>net10.0</TargetFramework>
+            <ImplicitUsings>enable</ImplicitUsings>
+            <Nullable>enable</Nullable>
+          </PropertyGroup>
+          <ItemGroup>
+            <PackageReference Include="NeuralAudio" Version="$version" />
+          </ItemGroup>
+        </Project>
+        END
+
+        # The package from here only, whatever nuget.org has
+        cat > nuget.config <<END
+        <configuration>
+          <packageSources>
+            <clear />
+            <add key="local" value="../packages" />
+            <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+          </packageSources>
+          <packageSourceMapping>
+            <packageSource key="local"><package pattern="NeuralAudio" /></packageSource>
+            <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+          </packageSourceMapping>
+        </configuration>
+        END
+
+        dotnet build -c Release -o out
+        dotnet out/Try.dll ../src/Utils/Models
+        NEURALAUDIO_FORCE_BASELINE=1 dotnet out/Try.dll ../src/Utils/Models

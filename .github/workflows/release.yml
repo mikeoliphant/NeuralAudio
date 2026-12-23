@@ -31,6 +31,26 @@ jobs:
           tag_name: ${{github.ref}}
           release_name: Release ${{github.ref}}
 
+  # The NuGet package, attached to the release. Push it to nuget.org from there.
+  package:
+    uses: ./.github/workflows/package.yml
+
+  upload-package:
+    name: Upload NuGet package
+    needs: [create_release, package]
+    runs-on: ubuntu-latest
+    steps:
+    - name: Download the package
+      uses: actions/download-artifact@v8
+      with:
+        name: nuget-package
+        path: packages
+
+    - name: Upload Assets
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: gh release upload "$GITHUB_REF_NAME" packages/* --repo "$GITHUB_REPOSITORY"
+
   build-linux-x64:
     name: Build Linux x64
     needs: create_release

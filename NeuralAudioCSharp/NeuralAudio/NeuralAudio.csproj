@@ -5,12 +5,60 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+
+  <!-- The version: the one in the root CMakeLists.txt, project(NeuralAudio VERSION ...) -->
+  <PropertyGroup>
+    <NeuralAudioCMake>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../../CMakeLists.txt'))</NeuralAudioCMake>
+    <Version>$([System.Text.RegularExpressions.Regex]::Match($(NeuralAudioCMake), `(?&lt;=project\(NeuralAudio VERSION )[0-9.]+`))</Version>
+  </PropertyGroup>
+
+  <!-- The NuGet package -->
+  <PropertyGroup>
+    <Authors>Mike Oliphant</Authors>
+    <Copyright>Copyright © Mike Oliphant</Copyright>
+    <Description>Runs neural network models of guitar amplifiers and effects in real time: Neural Amp Modeler (NAM) A1 and A2, and RTNeural keras models. Optimized native C++ (SSE2, AVX2 or NEON, chosen at run time) behind a C# API that doesn't allocate while processing.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/mikeoliphant/NeuralAudio</PackageProjectUrl>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>audio;dsp;guitar;amp;neural-amp-modeler;nam;rtneural</PackageTags>
+    <!-- The doc comments, for IntelliSense. Members without one don't warn. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="..\..\build\NeuralAudioCAPI\Release\NeuralAudioCAPI.dll" Link="NeuralAudioCAPI.dll">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
+    <None Include="../README.md" Pack="true" PackagePath="/" Visible="false" />
+    <None Include="../../LICENSE" Pack="true" PackagePath="/" Visible="false" />
+    <None Include="../../THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
+
+  <!-- The package's native libraries: every platform's, put in bin/runtimes/<rid>/native/ before packing (package.yml) -->
+  <ItemGroup>
+    <None Include="bin/runtimes/**/*" Pack="true" PackagePath="runtimes/" Visible="false" />
+  </ItemGroup>
+
+  <Target Name="NeuralAudioCheckNative" BeforeTargets="GenerateNuspec">
+    <Error Condition="!Exists('$(MSBuildThisFileDirectory)bin/runtimes')"
+           Text="No native libraries in bin/runtimes/&lt;rid&gt;/native/: put each platform's build there before packing." />
+  </Target>
+
+  <!-- The native libraries of this machine's CMake build, for projects that reference this one: the Release build if there
+       is one (Debug is far too slow for real time). Set NeuralAudioNativeDir to use another build. -->
+  <PropertyGroup Condition="'$(NeuralAudioNativeDir)' == ''">
+    <NeuralAudioNativeDir>$(MSBuildThisFileDirectory)../../build/NeuralAudioCAPI/</NeuralAudioNativeDir>
+    <NeuralAudioNativeDir Condition="Exists('$(NeuralAudioNativeDir)Release')">$(NeuralAudioNativeDir)Release/</NeuralAudioNativeDir>
+    <NeuralAudioNativeDir Condition="Exists('$(NeuralAudioNativeDir)$(Configuration)')">$(NeuralAudioNativeDir)$(Configuration)/</NeuralAudioNativeDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="$(NeuralAudioNativeDir)NeuralAudioCAPI*.dll;$(NeuralAudioNativeDir)libNeuralAudioCAPI*.so;$(NeuralAudioNativeDir)libNeuralAudioCAPI*.dylib"
+          CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
 
 </Project>

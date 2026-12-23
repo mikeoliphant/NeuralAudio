@@ -196,6 +196,12 @@ Note that this can return -1, which means that the receptive field size is unkno
 
 This method is only supported for "internal" and NAM Core models. For RTNeural it will always return -1.
 
+# C and C# APIs
+
+There is a C API ([NeuralAudioCApi.h](https://github.com/mikeoliphant/NeuralAudio/blob/main/NeuralAudioCAPI/NeuralAudioCApi.h)), built as a shared library, and a [C# API](https://github.com/mikeoliphant/NeuralAudio/blob/main/NeuralAudioCSharp/README.md) that uses it. Both cover everything above.
+
+When NeuralAudio is built on its own for x64, there are two builds of the shared library: "NeuralAudioCAPI", and "NeuralAudioCAPI-avx2" for CPUs with AVX2 and FMA. The C# API chooses the right one when it runs.
+
 # Building
 
 First clone the repository:
@@ -256,6 +262,10 @@ The "ModelTest" application binaries provided in the [Releases section](https://
   - ```FastMath``` (the default): Use the same approximations as NAM Core.
   - ```EigenMath```: Use Eigen's builtin tanh approximation. Somewhat slower, but more accurate.
   - ```StdMath```: Use standard math functions. No approximation used - much slower.
+
+```-DBUILD_CAPI=ON|OFF```: Build the C API shared library.
+
+```-DBUILD_CAPI_AVX2=ON|OFF```: Build the C API shared library a second time, for AVX2 and FMA. On by default if NeuralAudio is built on its own for x64.
 
 ```-DBUILD_UTILS=ON|OFF```: Build performance/accuracy testing tools (located in the "Utils" folder).
 

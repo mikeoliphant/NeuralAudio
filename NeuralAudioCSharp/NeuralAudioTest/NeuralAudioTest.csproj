@@ -1,20 +1,21 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- Program.cs against the C# project, with the native libraries of the CMake build (see NeuralAudio.csproj) -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="..\..\Utils\Models\BossWN-standard.nam" Link="BossWN-standard.nam">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
+    <None Include="../../Utils/Models/*.nam;../../Utils/Models/*.json" LinkBase="Models" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\NeuralAudio\NeuralAudio.csproj" />
+    <ProjectReference Include="../NeuralAudio/NeuralAudio.csproj" />
   </ItemGroup>
 
 </Project>

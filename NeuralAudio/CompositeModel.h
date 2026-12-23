@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <stdexcept>
 #include <vector>
 #include "NeuralModel.h"
 #include "NeuralModelImpl.h"
@@ -148,6 +149,9 @@ namespace NeuralAudio
 				for (auto& submodelJson : subModels)
 				{
 					NeuralModelImpl* submodel = dynamic_cast<NeuralModelImpl*>(loader->CreateFromJson(submodelJson.at("model"), ".nam", false));
+
+					if (submodel == nullptr)
+						throw std::runtime_error("Composite model contains an unsupported model");
 
 					AddModel(submodelJson.at("max_value"), submodel);
 				}

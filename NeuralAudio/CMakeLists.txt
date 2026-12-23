@@ -195,21 +195,26 @@ if(BUILD_NAMCORE)
 		../deps/NeuralAmpModelerCore/NAM/standard/a2/model.cpp)
 endif()
 
-add_library(NeuralAudio OBJECT ${SOURCES} ${NAM_SOURCES})
+# A build of the library: NeuralAudio, and NeuralAudio-avx2 for the C API's second x64 build
+function(neuralaudio_add_library name)
+	add_library(${name} OBJECT ${SOURCES} ${NAM_SOURCES})
 
-# From project() in the top-level CMakeLists.txt. Not CMAKE_PROJECT_VERSION, which is the including project's version.
-target_compile_definitions(NeuralAudio PRIVATE NEURALAUDIO_VERSION="${NeuralAudio_VERSION}")
+	# From project() in the top-level CMakeLists.txt. Not CMAKE_PROJECT_VERSION, which is the including project's version.
+	target_compile_definitions(${name} PRIVATE NEURALAUDIO_VERSION="${NeuralAudio_VERSION}")
 
-target_include_directories(NeuralAudio PUBLIC ..)
-target_include_directories(NeuralAudio SYSTEM PRIVATE ../deps/NeuralAmpModelerCore)
-target_include_directories(NeuralAudio SYSTEM PRIVATE ../deps/RTNeural)
-target_include_directories(NeuralAudio SYSTEM PRIVATE ../deps/math_approx)
-target_include_directories(NeuralAudio SYSTEM PUBLIC ../deps/eigen)
+	target_include_directories(${name} PUBLIC ..)
+	target_include_directories(${name} SYSTEM PRIVATE ../deps/NeuralAmpModelerCore)
+	target_include_directories(${name} SYSTEM PRIVATE ../deps/RTNeural)
+	target_include_directories(${name} SYSTEM PRIVATE ../deps/math_approx)
+	target_include_directories(${name} SYSTEM PUBLIC ../deps/eigen)
 
-# Not SYSTEM, since that would make the compiler prefer the older copy of json that RTNeural adds to the include path
-target_include_directories(NeuralAudio PUBLIC ../deps/json)
+	# Not SYSTEM, since that would make the compiler prefer the older copy of json that RTNeural adds to the include path
+	target_include_directories(${name} PUBLIC ../deps/json)
 
-set_property(TARGET NeuralAudio PROPERTY POSITION_INDEPENDENT_CODE ON)
+	set_property(TARGET ${name} PROPERTY POSITION_INDEPENDENT_CODE ON)
+endfunction()
+
+neuralaudio_add_library(NeuralAudio)
 
 if(BUILD_RTNEURAL)
 	# RTNeural asks for CMake 3.5, which CMake 3.31+ warns about. Treat it as 3.10 for RTNeural only (CMake 4.0+).
@@ -242,6 +247,51 @@ if(NOT TARGET AudioDsp)
 	add_subdirectory(../deps/AudioDsp AudioDsp)
 endif()
 target_link_libraries(NeuralAudio LINK_PUBLIC AudioDsp)
+
+# The same library for AVX2 and FMA, for the C API. Everything in it is compiled for them, the dependencies too: Eigen's
+# types are laid out differently with AVX, so builds with and without it can't be mixed.
+if(BUILD_CAPI_AVX2)
+	if(NOT WIN32)
+		find_package(Threads REQUIRED)	# For AudioDsp
+	endif()
+
+	# Adds <target>-avx2, built like target
+	function(neuralaudio_add_avx2_copy target)
+		get_target_property(TARGET_DIR ${target} SOURCE_DIR)
+		get_target_property(TARGET_SOURCES ${target} SOURCES)
+		list(TRANSFORM TARGET_SOURCES PREPEND "${TARGET_DIR}/" REGEX "^[^/:]+(/|$)")
+
+		add_library(${target}-avx2 STATIC ${TARGET_SOURCES})
+
+		foreach(COPIED_PROPERTY INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+			COMPILE_DEFINITIONS INTERFACE_COMPILE_DEFINITIONS COMPILE_FEATURES INTERFACE_COMPILE_FEATURES
+			LINK_LIBRARIES INTERFACE_LINK_LIBRARIES PRECOMPILE_HEADERS LINKER_LANGUAGE POSITION_INDEPENDENT_CODE
+			C_VISIBILITY_PRESET CXX_VISIBILITY_PRESET VISIBILITY_INLINES_HIDDEN)
+
+			get_target_property(PROPERTY_VALUE ${target} ${COPIED_PROPERTY})
+
+			if(NOT PROPERTY_VALUE MATCHES "-NOTFOUND$")
+				set_property(TARGET ${target}-avx2 PROPERTY ${COPIED_PROPERTY} "${PROPERTY_VALUE}")
+			endif()
+		endforeach()
+
+		target_compile_options(${target}-avx2 PRIVATE ${AVX2_OPTIONS})
+	endfunction()
+
+	set(AVX2_OPTIONS $<IF:$<CXX_COMPILER_ID:MSVC>,/arch:AVX2,-march=x86-64-v3>)
+
+	neuralaudio_add_library(NeuralAudio-avx2)
+
+	target_compile_options(NeuralAudio-avx2 PUBLIC ${AVX2_OPTIONS})
+	target_link_libraries(NeuralAudio-avx2 PUBLIC math_approx)
+
+	foreach(DEPENDENCY RTNeural AudioDsp)
+		if(TARGET ${DEPENDENCY})
+			neuralaudio_add_avx2_copy(${DEPENDENCY})
+			target_link_libraries(NeuralAudio-avx2 PUBLIC ${DEPENDENCY}-avx2)
+		endif()
+	endforeach()
+endif()
 
 source_group(NeuralAudio FILES ${SOURCES})
 source_group(NAM FILES ${NAM_SOURCES})
