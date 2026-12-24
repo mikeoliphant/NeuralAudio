@@ -111,8 +111,8 @@ Eigen
 https://gitlab.com/libeigen/eigen
 ===============================================================================
 
-Eigen is licensed under the Mozilla Public License 2.0. NeuralAudio uses Eigen's headers unmodified, from RTNeural's
-modules/Eigen; their source is available at the address above.
+Eigen is licensed under the Mozilla Public License 2.0. NeuralAudio uses the headers of Eigen 5.0.1, unmodified
+(deps/eigen). Their source is available at the address above, and at https://github.com/mikeoliphant/eigen.
 
 Mozilla Public License Version 2.0
 ==================================
@@ -495,7 +495,7 @@ https://github.com/nlohmann/json
 
 MIT License
 
-Copyright (c) 2013-2022 Niels Lohmann
+Copyright (c) 2013-2025 Niels Lohmann
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
