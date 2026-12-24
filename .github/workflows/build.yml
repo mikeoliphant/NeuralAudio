@@ -4,7 +4,12 @@
 name: Build
 
 on:
-  [workflow_dispatch, push, pull_request]
+  workflow_dispatch:
+  # Changes to the documentation and the license notices only run nothing. Not '**.txt': that would include CMakeLists.txt.
+  push:
+    paths-ignore: ['**.md', 'LICENSE', 'THIRD-PARTY-NOTICES.txt']
+  pull_request:
+    paths-ignore: ['**.md', 'LICENSE', 'THIRD-PARTY-NOTICES.txt']
 
 env:
   BUILD_TYPE: Release
