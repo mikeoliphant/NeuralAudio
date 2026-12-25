@@ -18,7 +18,8 @@ env:
 
 jobs:
   # Linux is built on Ubuntu 22.04 on purpose: the libraries need the glibc they are built with, or newer (2.35). The
-  # oldest macOS is set by CMake.
+  # oldest macOS is set by CMake. Both macOS builds, osx-arm64 and osx-x64, are made in one job, osx, as its runners are
+  # scarce: it has steps of its own.
   native:
     name: Native (${{ matrix.rid }})
     strategy:
@@ -34,9 +35,8 @@ jobs:
           - rid: linux-arm64
             os: ubuntu-22.04-arm
             libs: libNeuralAudioCAPI.so
-          - rid: osx-arm64
+          - rid: osx
             os: macos-15
-            libs: libNeuralAudioCAPI.dylib
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -58,6 +58,7 @@ jobs:
         version: '22'
 
     - name: Build
+      if: runner.os != 'macOS'
       # MULTIFRAME_8X8_CONVOLUTION=0 lets the baseline and the AVX2 build each use what suits it
       run: |
         options="-DCMAKE_BUILD_TYPE=Release -DBUILD_INTERNAL_STATIC_LSTM=ON -DMULTIFRAME_8X8_CONVOLUTION=0"
@@ -68,12 +69,50 @@ jobs:
         cmake --build build --config Release --parallel 4
 
     - name: Stage
+      if: runner.os != 'macOS'
       run: |
         dir=build/NeuralAudioCAPI
         if [ -d $dir/Release ]; then dir=$dir/Release; fi
 
         mkdir -p "stage/$RID/native"
         for f in $LIBS; do cp "$dir/$f" "stage/$RID/native/"; done
+
+    - name: Build and stage (macOS)
+      if: runner.os == 'macOS'
+      # The runner is Apple silicon, and builds for Intel too. CMake looks at the runner's processor to decide on the AVX2
+      # build, so it's asked for here.
+      run: |
+        build() {
+          local rid=$1 arch=$2 avx2=$3
+
+          cmake -S . -B build-$rid -DCMAKE_BUILD_TYPE=Release -DBUILD_INTERNAL_STATIC_LSTM=ON -DMULTIFRAME_8X8_CONVOLUTION=0 \
+            -DCMAKE_OSX_ARCHITECTURES=$arch -DBUILD_CAPI_AVX2=$avx2
+          cmake --build build-$rid --config Release --parallel 4
+
+          mkdir -p stage/$rid/native
+          for f in "${@:4}"; do cp build-$rid/NeuralAudioCAPI/$f stage/$rid/native/; done
+        }
+
+        build osx-arm64 arm64 OFF libNeuralAudioCAPI.dylib
+        build osx-x64 x86_64 ON libNeuralAudioCAPI.dylib libNeuralAudioCAPI-avx2.dylib
+
+    - name: macOS binary check
+      if: runner.os == 'macOS'
+      # Only the C API is exported, and each library is for the processor its folder says
+      run: |
+        expected=$(grep -c '^NA_EXTERN ' NeuralAudioCAPI/NeuralAudioCApi.h)
+        for f in stage/*/native/*.dylib; do
+          arch=x86_64
+          if [[ "$f" == stage/osx-arm64/* ]]; then arch=arm64; fi
+
+          archs=$(lipo -archs "$f")
+          if [ "$archs" != "$arch" ]; then echo "$f is $archs, not $arch"; exit 1; fi
+
+          exports=$(nm -gU "$f" | grep -c ' _')
+          if [ "$exports" -ne "$expected" ]; then echo "$f exports $exports symbols, not $expected"; exit 1; fi
+
+          echo "$f: ok ($archs, $exports exports)"
+        done
 
     - name: Linux binary check
       if: runner.os == 'Linux'
@@ -111,12 +150,32 @@ jobs:
         dotnet-version: 10.0.x
 
     - name: Test
+      if: runner.os != 'macOS'
       # With the build the CPU calls for, and with the baseline one
       run: |
         dotnet build NeuralAudioCSharp/NeuralAudioTest -c Release -o test
 
         dotnet test/NeuralAudioTest.dll
         NEURALAUDIO_FORCE_BASELINE=1 dotnet test/NeuralAudioTest.dll
+
+    - name: Test (macOS)
+      if: runner.os == 'macOS'
+      # Self-contained, as the runner's .NET is for Apple silicon only. The Intel one runs under Rosetta.
+      run: |
+        arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
+
+        try() {
+          local rid=$1 arch=$2
+
+          dotnet publish NeuralAudioCSharp/NeuralAudioTest -c Release -r $rid --self-contained true -o test-$rid \
+            -p:NeuralAudioNativeDir="$PWD/stage/$rid/native/"
+
+          arch -$arch test-$rid/NeuralAudioTest
+          NEURALAUDIO_FORCE_BASELINE=1 arch -$arch test-$rid/NeuralAudioTest
+        }
+
+        try osx-arm64 arm64
+        try osx-x64 x86_64
 
     - name: Upload
       uses: actions/upload-artifact@v7
@@ -156,7 +215,8 @@ jobs:
                  runtimes/win-x64/native/NeuralAudioCAPI.dll runtimes/win-x64/native/NeuralAudioCAPI-avx2.dll \
                  runtimes/linux-x64/native/libNeuralAudioCAPI.so runtimes/linux-x64/native/libNeuralAudioCAPI-avx2.so \
                  runtimes/linux-arm64/native/libNeuralAudioCAPI.so \
-                 runtimes/osx-arm64/native/libNeuralAudioCAPI.dylib; do
+                 runtimes/osx-arm64/native/libNeuralAudioCAPI.dylib \
+                 runtimes/osx-x64/native/libNeuralAudioCAPI.dylib runtimes/osx-x64/native/libNeuralAudioCAPI-avx2.dylib; do
           echo "$listing" | grep -q " $f$" || { echo "missing $f"; echo "$listing"; exit 1; }
         done
 
@@ -246,3 +306,11 @@ jobs:
         dotnet build -c Release -o out
         dotnet out/Try.dll ../src/Utils/Models
         NEURALAUDIO_FORCE_BASELINE=1 dotnet out/Try.dll ../src/Utils/Models
+
+        # On macOS, the Intel libraries too, under Rosetta
+        if [ "$RUNNER_OS" = "macOS" ]; then
+          arch -x86_64 /usr/bin/true || softwareupdate --install-rosetta --agree-to-license
+
+          dotnet publish -c Release -r osx-x64 --self-contained true -o out-x64
+          arch -x86_64 out-x64/Try ../src/Utils/Models
+        fi
